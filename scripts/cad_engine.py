@@ -33,9 +33,16 @@ class RigvonCadSession:
         zoom_window: tuple[float, float, float, float] = (527000.0, 316000.0, 565000.0, 343000.0),
     ) -> str:
         """Copy template to unique ASCII work file, clear modelspace, and set safe vars."""
-        self.work_dwg.unlink(missing_ok=True)
-        shutil.copy2(template, self.work_dwg)
-        target_res = server.autocad_target(str(self.work_dwg))
+        try:
+            cur_name = server.run_lisp('(getvar "DWGNAME")', timeout=10).strip('"')
+        except Exception:
+            cur_name = ""
+        if cur_name != self.work_dwg.name:
+            self.work_dwg.unlink(missing_ok=True)
+            shutil.copy2(template, self.work_dwg)
+            target_res = server.autocad_target(str(self.work_dwg))
+        else:
+            target_res = f"ready: {cur_name}"
 
         x1, y1, x2, y2 = zoom_window
         adir = str(Path.home() / ".acmcp").replace("\\", "/")

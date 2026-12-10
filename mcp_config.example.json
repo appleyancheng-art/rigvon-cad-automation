@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "autocad": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--script",
+        "/ABSOLUTE/PATH/TO/rigvon-cad-automation/autocad-mac-mcp/server.py"
+      ],
+      "env": {
+        "ACMCP_BUNDLE_ID": "com.autodesk.AutoCAD2026"
+      }
+    }
+  }
+}

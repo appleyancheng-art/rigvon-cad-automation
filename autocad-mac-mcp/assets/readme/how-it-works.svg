@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="260" viewBox="0 0 1200 260" role="img" aria-labelledby="t d">
+  <title id="t">How autocad-mac-mcp works</title>
+  <desc id="d">Four stages. One: Claude calls a tool. Two: the server writes run.lsp and types a load command into AutoCAD through macOS System Events. Three: AutoLISP runs inside the open drawing and writes out.txt plus a done marker. Four: the server reads the file and returns the result, about one second end to end.</desc>
+  <rect width="1200" height="260" rx="24" fill="#1b1f24"/>
+  <g fill="#f2efe8">
+    <g transform="translate(56 52)">
+      <text font-family="Georgia, 'Times New Roman', serif" font-size="30" fill="#f5d90a">01</text>
+      <text y="52" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="700">Tool call</text>
+      <text y="86" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" fill="#b8b4ab">autocad_entities(</text>
+      <text y="110" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" fill="#b8b4ab">  layer="PIPES*")</text>
+      <text y="156" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="17" fill="#8a9099">Claude Code · Cursor</text>
+    </g>
+    <g transform="translate(344 52)">
+      <text font-family="Georgia, 'Times New Roman', serif" font-size="30" fill="#f5d90a">02</text>
+      <text y="52" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="700">Type into AutoCAD</text>
+      <text y="86" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#b8b4ab">writes run.lsp, then</text>
+      <text y="110" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#b8b4ab">types (load "…")</text>
+      <text y="156" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="17" fill="#8a9099">Esc Esc, focus check</text>
+    </g>
+    <g transform="translate(632 52)">
+      <text font-family="Georgia, 'Times New Roman', serif" font-size="30" fill="#f5d90a">03</text>
+      <text y="52" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="700">AutoLISP runs</text>
+      <text y="86" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#b8b4ab">inside the drawing,</text>
+      <text y="110" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#b8b4ab">writes out.txt + done</text>
+      <text y="156" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="17" fill="#8a9099">errors caught as text</text>
+    </g>
+    <g transform="translate(920 52)">
+      <text font-family="Georgia, 'Times New Roman', serif" font-size="30" fill="#f5d90a">04</text>
+      <text y="52" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="700">Result returned</text>
+      <text y="86" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#b8b4ab">server polls for done,</text>
+      <text y="110" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="19" fill="#b8b4ab">reads the file</text>
+      <text y="156" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="17" fill="#4fd1e0">≈ 1 second end to end</text>
+    </g>
+    <g stroke="#3a414a" stroke-width="1">
+      <line x1="316" y1="60" x2="316" y2="212"/>
+      <line x1="604" y1="60" x2="604" y2="212"/>
+      <line x1="892" y1="60" x2="892" y2="212"/>
+    </g>
+    <g fill="#f5d90a">
+      <path d="M311 128 L322 134 L311 140 Z"/>
+      <path d="M599 128 L610 134 L599 140 Z"/>
+      <path d="M887 128 L898 134 L887 140 Z"/>
+    </g>
+  </g>
+</svg>

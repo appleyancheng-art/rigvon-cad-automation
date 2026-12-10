@@ -1,0 +1,21 @@
+# macOS & Python
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
+*.log
+
+# AutoCAD temporary & backup files
+*.bak
+*.dwl
+*.dwl2
+*.sv$
+
+# Customer drawings & generated outputs (privacy + large binaries)
+samples/
+outputs/
+analysis/
+templates/rigvon_clean_tpl.dwg
+tests/test_saved*.dwg
+tests/test_base.dxf
+autocad-mac-mcp/.git_upstream_backup/

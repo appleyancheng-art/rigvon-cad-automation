@@ -1,0 +1,27 @@
+# 睿光智能 CAD 施工对接图自动化（Mac + AutoCAD 2026）
+
+一套基于 **Mac 版完整版 AutoCAD 2026 + AutoLISP MCP + 专用绘图 Skill** 的智能家居（KNX / DALI / 灯光 / 窗帘 / 电箱）施工对接图自动化工作流。
+
+## 仓库结构
+
+- `skill/rigvon-cad-drawing/`：可喂给任意 AI 的专用绘图 Skill（含 [SKILL.md](skill/rigvon-cad-drawing/SKILL.md) 与 [drawing-rules.md](skill/rigvon-cad-drawing/references/drawing-rules.md)）
+- `autocad-mac-mcp/`：基于 `medjbilou/autocad-mac-mcp`（MIT）深度适配 Mac 简体中文版 AutoCAD 2026 的 MCP 服务（已修复版本检测、中文菜单、豆包/中文输入法拦截、GB18030 编码、`FILEDIA` 报错与安全弹窗自动审批）
+- `scripts/cad_engine.py`：可复用 Python 绘图与 A3 PDF 导出引擎（`RigvonCadSession`）
+- `templates/rigvon_template.dwg`：睿光智能标准空白模板（含 `RIGVON-*` 图层、文字/标注样式、`新图框` 与标准设备图块）
+- `docs/`：绘图规范提取报告 [rigvon-cad-spec-v1.md](docs/rigvon-cad-spec-v1.md) 与使用说明 [USER_GUIDE.md](docs/USER_GUIDE.md)
+- `setup.sh` & `mcp_config.example.json`：新机一键环境初始化与 MCP 配置示例
+
+## 环境要求与一键安装
+
+1. **硬件与系统**：macOS（Apple Silicon / Intel）
+2. **CAD 软件**：完整版 **AutoCAD for Mac 2024+**（实测 AutoCAD 2026；AutoCAD LT 不支持 AutoLISP）
+3. **运行依赖**：Python 3.11+、[`uv`](https://docs.astral.sh/uv/)、`ezdxf`
+4. **系统权限**：在「系统设置 → 隐私与安全性 → 辅助功能」中授予 AI 客户端（如 Antigravity）与终端权限。
+
+执行初始化：
+
+```bash
+chmod +x setup.sh && ./setup.sh
+```
+
+并将 `mcp_config.example.json` 中的 `autocad` 服务合并到您的 AI 客户端 MCP 配置（如 `~/.gemini/config/mcp_config.json`）。

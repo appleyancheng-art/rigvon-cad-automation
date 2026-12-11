@@ -1,4 +1,4 @@
-"""Reusable AutoCAD 2026 for Mac drawing engine for Rigvon IntelliCasa."""
+"""Reusable AutoCAD 2026 for Mac drawing engine for Rigvon IntelliCasa (v4 modular architecture)."""
 from __future__ import annotations
 
 import os
@@ -12,106 +12,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "autocad-mac-mcp"))
 import server  # noqa: E402
 
-DEFAULT_TEMPLATE = ROOT / "templates" / "rigvon_template.dwg"
+DEFAULT_TEMPLATE = ROOT / "templates" / "rigvon_standard.dwg"
 
 
 def _lsp_str(v: str) -> str:
     return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _build_rigvon_standard_blocks_lisp() -> str:
-    """Return AutoLISP that defines clean (0,0)-centered Rigvon device blocks matching the top legend bar."""
-    # All internal entities live on layer "0" with color 0 (ByBlock) so INSERT inherits target layer color!
-    def _circ(r: float) -> str:
-        return f'(entmake (list (cons 0 "CIRCLE") (cons 8 "0") (cons 62 0) (cons 10 (quote (0.0 0.0 0.0))) (cons 40 {r})))'
-
-    def _ln(x1: float, y1: float, x2: float, y2: float) -> str:
-        return (
-            f'(entmake (list (cons 0 "LINE") (cons 8 "0") (cons 62 0) '
-            f'(cons 10 (list {x1} {y1} 0.0)) (cons 11 (list {x2} {y2} 0.0))))'
-        )
-
-    def _pl(pts: list[tuple[float, float]], closed: bool = False) -> str:
-        vs = " ".join(f"(cons 10 (list {x} {y}))" for x, y in pts)
-        return (
-            f'(entmake (list (cons 0 "LWPOLYLINE") (cons 100 "AcDbEntity") (cons 8 "0") (cons 62 0) '
-            f'(cons 100 "AcDbPolyline") (cons 90 {len(pts)}) (cons 70 {1 if closed else 0}) {vs}))'
-        )
-
-    def _blk(name: str, body: list[str]) -> str:
-        inner = "\n  ".join(body)
-        return (
-            f'(if (not (tblsearch "BLOCK" "{name}")) (progn\n'
-            f'  (entmake (list (cons 0 "BLOCK") (cons 2 "{name}") (cons 70 0) (cons 10 (quote (0.0 0.0 0.0)))))\n'
-            f'  {inner}\n'
-            f'  (entmake (quote ((0 . "ENDBLK"))))))'
-        )
-
-    # Open curtain wavy zigzag track (width 1100mm, height 76mm, end motor cap)
-    open_pts = []
-    n_waves = 16
-    w_open = 1040.0
-    for i in range(n_waves + 1):
-        x = -w_open / 2.0 + i * (w_open / n_waves)
-        y = 36.0 if (i % 2 == 0) else -36.0
-        open_pts.append((round(x, 1), y))
-    open_body = [
-        _pl(open_pts, closed=False),
-        _pl([(w_open / 2.0, -40.0), (w_open / 2.0 + 65.0, -40.0), (w_open / 2.0 + 65.0, 40.0), (w_open / 2.0, 40.0)], closed=True),
-    ]
-
-    # Roller blind double parallel rail + fine diagonal pleats (width 900mm, height 64mm)
-    roll_pts = []
-    n_pleats = 20
-    w_roll = 900.0
-    for i in range(n_pleats + 1):
-        x = -w_roll / 2.0 + i * (w_roll / n_pleats)
-        y = 26.0 if (i % 2 == 0) else -26.0
-        roll_pts.append((round(x, 1), y))
-    roll_body = [
-        _ln(-w_roll / 2.0, 32.0, w_roll / 2.0, 32.0),
-        _ln(-w_roll / 2.0, -32.0, w_roll / 2.0, -32.0),
-        _pl(roll_pts, closed=False),
-    ]
-
-    blocks = [
-        # 55mm small spotlight (double concentric circle + crosshairs)
-        _blk("RV_SPOT_55", [
-            _circ(24.0), _circ(30.0),
-            _ln(-50.0, 0.0, 50.0, 0.0), _ln(0.0, -50.0, 0.0, 50.0),
-        ]),
-        # 75mm large spotlight (clearly larger concentric circle + crosshairs)
-        _blk("RV_SPOT_75", [
-            _circ(40.0), _circ(48.0),
-            _ln(-76.0, 0.0, 76.0, 0.0), _ln(0.0, -76.0, 0.0, 76.0),
-        ]),
-        # 280x36mm magnetic grille light (3-cell vertical bar)
-        _blk("RV_GRILLE", [
-            _pl([(-28.0, -140.0), (28.0, -140.0), (28.0, 140.0), (-28.0, 140.0)], closed=True),
-            _ln(-28.0, -47.0, 28.0, -47.0),
-            _ln(-28.0, 47.0, 28.0, 47.0),
-            _ln(0.0, -140.0, 0.0, 140.0),
-        ]),
-        # Presence sensor (35mm ceiling cutout, green double circle + crosshairs)
-        _blk("RV_SENSOR", [
-            _circ(54.0), _circ(72.0),
-            _ln(-96.0, 0.0, 96.0, 0.0), _ln(0.0, -96.0, 0.0, 96.0),
-        ]),
-        # KNX Smart Panel (clean 190x190 switch plate with inner frame + 2x2 button grid)
-        _blk("RV_PANEL", [
-            _pl([(-95.0, -95.0), (95.0, -95.0), (95.0, 95.0), (-95.0, 95.0)], closed=True),
-            _pl([(-68.0, -68.0), (68.0, -68.0), (68.0, 68.0), (-68.0, 68.0)], closed=True),
-            _ln(-68.0, 0.0, 68.0, 0.0),
-            _ln(0.0, -68.0, 0.0, 68.0),
-        ]),
-        _blk("RV_CURTAIN_OPEN", open_body),
-        _blk("RV_CURTAIN_ROLLER", roll_body),
-    ]
-    return "\n".join(blocks)
-
-
 class RigvonCadSession:
-    """Manage a clean AutoCAD 2026 drawing session on a template copy."""
+    """Manage a clean AutoCAD 2026 drawing session on the zero-defect Rigvon standard template."""
 
     def __init__(self, work_name: str | None = None, keep_focus: bool = True) -> None:
         if keep_focus:
@@ -120,7 +29,7 @@ class RigvonCadSession:
         self.work_dwg = ROOT / "outputs" / (work_name or f"work_{ts}.dwg")
         self.work_dwg.parent.mkdir(parents=True, exist_ok=True)
         self._forms: list[str] = []
-        # Prevent macOS display sleep while this AutoCAD automation process is actively running
+        self._splines: list[tuple[str, list[tuple[float, float]], int]] = []
         try:
             subprocess.Popen(
                 ["caffeinate", "-d", "-i", "-w", str(os.getpid())],
@@ -133,9 +42,11 @@ class RigvonCadSession:
     def open_blank_canvas(
         self,
         template: Path = DEFAULT_TEMPLATE,
-        zoom_window: tuple[float, float, float, float] = (300000.0, 314000.0, 640000.0, 342000.0),
+        project_name: str = "",
+        draw_date: str = "",
+        zoom_window: tuple[float, float, float, float] = (275000.0, 314000.0, 680000.0, 342000.0),
     ) -> str:
-        """Copy template to unique ASCII work file, clear modelspace, define standard blocks, and set safe vars."""
+        """Copy clean master template to unique ASCII work file, clear modelspace, and set title metadata."""
         try:
             cur_name = server.run_lisp('(getvar "DWGNAME")', timeout=10).strip('"')
         except Exception:
@@ -150,24 +61,48 @@ class RigvonCadSession:
         x1, y1, x2, y2 = zoom_window
         adir = str(Path.home() / ".acmcp").replace("\\", "/")
         sdir = str(Path.home() / ".acmcp" / "stages").replace("\\", "/")
-        blk_defs = _build_rigvon_standard_blocks_lisp()
-        dash_lt = (
-            '(if (not (tblsearch "LTYPE" "DASHED")) '
-            '(entmake (quote ((0 . "LTYPE") (100 . "AcDbSymbolTableRecord") (100 . "AcDbLinetypeTableRecord") '
-            '(2 . "DASHED") (70 . 0) (3 . "Dashed __ __ __") (72 . 65) (73 . 2) (40 . 19.05) '
-            '(49 . 12.7) (74 . 0) (49 . -6.35) (74 . 0)))))'
-        )
+        tdir = str(ROOT / "templates").replace("\\", "/")
+
+        proj_sub = ""
+        if project_name:
+            proj_sub += (
+                f'((or (wcmatch _s "*{{{{PROJECT_NAME}}}}*") (wcmatch _s "*江山云著*")) '
+                f'(entmod (subst (cons 1 (vl-string-subst {_lsp_str(project_name)} '
+                f'(if (wcmatch _s "*{{{{PROJECT_NAME}}}}*") "{{{{PROJECT_NAME}}}}" "江山云著3-1101") _s)) (assoc 1 _ed) _ed)))'
+            )
+        if draw_date:
+            proj_sub += (
+                f'((or (wcmatch _s "*{{{{DRAW_DATE}}}}*") (wcmatch _s "*2026-09-16*")) '
+                f'(entmod (subst (cons 1 (vl-string-subst {_lsp_str(draw_date)} '
+                f'(if (wcmatch _s "*{{{{DRAW_DATE}}}}*") "{{{{DRAW_DATE}}}}" "2026-09-16") _s)) (assoc 1 _ed) _ed)))'
+            )
+
+        meta_lisp = ""
+        if proj_sub:
+            meta_lisp = f"""
+            (setq _b (tblsearch "BLOCK" "新图框"))
+            (if _b (progn
+              (setq _e (cdr (assoc -2 _b)))
+              (while _e
+                (setq _ed (entget _e))
+                (if (member (cdr (assoc 0 _ed)) (quote ("TEXT" "MTEXT")))
+                  (progn (setq _s (cdr (assoc 1 _ed))) (cond {proj_sub})))
+                (setq _e (entnext _e)))))
+            """
+
         server.run_lisp(
             f"""
             (setvar "SECURELOAD" 0)
-            (setvar "TRUSTEDPATHS" (strcat (getvar "TRUSTEDPATHS") ";{adir};{sdir}"))
+            (setvar "CMDECHO" 0)
+            (setvar "TRUSTEDPATHS" (strcat (getvar "TRUSTEDPATHS") ";{adir};{sdir};{tdir}"))
             (setvar "CECOLOR" "BYLAYER")
             (setvar "CELTYPE" "BYLAYER")
+            (setvar "LTSCALE" 1.0)
+            (setvar "CELTSCALE" 1.0)
             (setvar "OSMODE" 0)
             (setq _ss (ssget "_X" (quote ((410 . "Model")))))
             (if _ss (progn (setq _i 0) (while (< _i (sslength _ss)) (entdel (ssname _ss _i)) (setq _i (1+ _i)))))
-            {dash_lt}
-            {blk_defs}
+            {meta_lisp}
             (command "_.ZOOM" "_W" (quote ({x1} {y1})) (quote ({x2} {y2})))
             (command "_.REGEN")
             "ready"
@@ -176,9 +111,99 @@ class RigvonCadSession:
         )
         return target_res
 
-    def add_line(self, layer: str, p1: tuple[float, float], p2: tuple[float, float], color: int = 256) -> None:
+    def build_base_block_from_lsp(
+        self,
+        block_name: str,
+        lsp_path: Path,
+        src_origin: tuple[float, float],
+    ) -> int:
+        """Load a clean exported base LISP and wrap ALL its entities into ONE modular AutoCAD BLOCK centered at (0,0)!"""
+        lsp_s = str(lsp_path).replace("\\", "/")
+        ox, oy = src_origin
+        res = server.run_lisp(
+            f"""
+            (setvar "CMDECHO" 0)
+            (setvar "OSMODE" 0)
+            (setq _base_ss (ssadd))
+            (load "{lsp_s}")
+            (setq _n (sslength _base_ss))
+            (if (> _n 0)
+              (progn
+                (if (tblsearch "BLOCK" {_lsp_str(block_name)})
+                  (command "_.-BLOCK" {_lsp_str(block_name)} "_Y" (list {ox} {oy} 0.0) _base_ss "")
+                  (command "_.-BLOCK" {_lsp_str(block_name)} (list {ox} {oy} 0.0) _base_ss ""))))
+            _n
+            """,
+            timeout=180,
+        )
+        return int(res.strip())
+
+    def build_outer_dims_block(
+        self,
+        block_name: str,
+        dims_v4: list[dict],
+        layer: str = "RIGVON-标注-外框标注（250）",
+    ) -> int:
+        """Create native outer 14810x12170 dimensions preserving exact original staggered text positions (11),
+        with soft grey dim lines (252) + crisp black text (0), wrapped into ONE modular AutoCAD BLOCK at (0,0)!"""
+        if not dims_v4:
+            return 0
+        cmds = [
+            '(setvar "OSMODE" 0)',
+            '(setvar "CMDECHO" 0)',
+            f'(setvar "CLAYER" {_lsp_str(layer)})',
+            '(setvar "CECOLOR" "BYLAYER")',
+            '(setvar "CELTYPE" "BYLAYER")',
+            '(if (tblsearch "DIMSTYLE" "外框标注") (command "_.-DIMSTYLE" "_R" "外框标注"))',
+            '(setvar "DIMTXT" 142.86)',
+            '(setvar "DIMASZ" 35.71)',
+            '(setvar "DIMCLRD" 252)',
+            '(setvar "DIMCLRE" 252)',
+            '(setvar "DIMCLRT" 0)',
+            '(setvar "DIMDEC" 0)',
+            '(setvar "DIMSCALE" 1.0)',
+            '(setvar "DIMTMOVE" 2)',
+            '(setq _od_ss (ssadd))',
+        ]
+        for d in dims_v4:
+            orient = "_H" if d["kind"] == "H" else "_V"
+            x1, y1 = d["p1"]
+            x2, y2 = d["p2"]
+            lx, ly = d["lpt"]
+            tx, ty = d["tpt"]
+            cmds.append(
+                f'(command "_.DIMLINEAR" (list {x1} {y1} 0.0) (list {x2} {y2} 0.0) "{orient}" (list {lx} {ly} 0.0))'
+            )
+            # For tight spans (<400mm), restore exact original staggered text midpoint (11) to guarantee ZERO overlap!
+            if d.get("span", 9999) < 420.0:
+                cmds.append(
+                    f'(setq _le (entlast) _led (entget _le)) '
+                    f'(if _led (entmod (subst (cons 11 (list {tx} {ty} 0.0)) (assoc 11 _led) '
+                    f'(subst (cons 70 (logior (cdr (assoc 70 _led)) 128)) (assoc 70 _led) _led))))'
+                )
+            cmds.append('(if (entlast) (ssadd (entlast) _od_ss))')
+        cmds.append('(setq _on (sslength _od_ss))')
+        cmds.append(
+            f'(if (> _on 0) (if (tblsearch "BLOCK" {_lsp_str(block_name)}) '
+            f'(command "_.-BLOCK" {_lsp_str(block_name)} "_Y" (quote (0.0 0.0 0.0)) _od_ss "") '
+            f'(command "_.-BLOCK" {_lsp_str(block_name)} (quote (0.0 0.0 0.0)) _od_ss "")))'
+        )
+        cmds.append('(setvar "CLAYER" "0")')
+        cmds.append('_on')
+        res = server.run_lisp("\n".join(cmds), timeout=180)
+        return int(res.strip())
+
+    def add_line(
+        self,
+        layer: str,
+        p1: tuple[float, float],
+        p2: tuple[float, float],
+        color: int = 256,
+        ltscale: float | None = None,
+    ) -> None:
+        extra = f" (cons 48 {ltscale})" if ltscale is not None else ""
         self._forms.append(
-            f'(entmake (list (cons 0 "LINE") (cons 8 {_lsp_str(layer)}) (cons 62 {color}) '
+            f'(entmake (list (cons 0 "LINE") (cons 8 {_lsp_str(layer)}) (cons 62 {color}){extra} '
             f'(cons 10 (list {p1[0]} {p1[1]} 0.0)) (cons 11 (list {p2[0]} {p2[1]} 0.0))))'
         )
 
@@ -209,6 +234,18 @@ class RigvonCadSession:
             f'(cons 62 {color}){extra} (cons 100 "AcDbPolyline") (cons 90 {len(points)}) (cons 70 {c_flag}) {vs}))'
         )
 
+    def add_solid_bar(
+        self,
+        layer: str,
+        x1: float,
+        y: float,
+        x2: float,
+        thickness: float = 90.0,
+        color: int = 0,
+    ) -> None:
+        """Draw a crisp solid horizontal divider bar (Cover / P010 Construction Spec)."""
+        self.add_polyline(layer, [(x1, y), (x2, y)], closed=False, color=color, const_width=thickness)
+
     def add_rect(
         self,
         layer: str,
@@ -237,11 +274,15 @@ class RigvonCadSession:
         scale: float = 1.0,
         rotation: float = 0.0,
         color: int = 256,
+        sx: float | None = None,
+        sy: float | None = None,
     ) -> None:
+        fx = scale if sx is None else sx
+        fy = scale if sy is None else sy
         self._forms.append(
             f'(entmake (list (cons 0 "INSERT") (cons 8 {_lsp_str(layer)}) (cons 62 {color}) '
             f'(cons 2 {_lsp_str(block)}) (cons 10 (list {pos[0]} {pos[1]} 0.0)) '
-            f'(cons 41 {scale}) (cons 42 {scale}) (cons 43 {scale}) (cons 50 {rotation})))'
+            f'(cons 41 {fx}) (cons 42 {fy}) (cons 43 1.0) (cons 50 {rotation})))'
         )
 
     def add_mtext(
@@ -255,7 +296,6 @@ class RigvonCadSession:
         attachment: int = 1,
         color: int = 256,
     ) -> None:
-        """Append MTEXT; splits text > 240 chars into DXF group 3 chunks + group 1 tail."""
         chunks = [text[i:i + 240] for i in range(0, len(text), 240)] or [""]
         g3 = " ".join(f"(cons 3 {_lsp_str(c)})" for c in chunks[:-1])
         g1 = f"(cons 1 {_lsp_str(chunks[-1])})"
@@ -265,16 +305,53 @@ class RigvonCadSession:
             f'(cons 40 {height}) (cons 41 {width}) (cons 71 {attachment}) (cons 7 {_lsp_str(style)}) {g3} {g1}))'
         )
 
+    def add_spline(
+        self,
+        layer: str,
+        fit_points: list[tuple[float, float]],
+        color: int = 256,
+    ) -> None:
+        """Queue a true native editable AutoCAD quadratic Bézier SPLINE via pure entmake (3 control points)."""
+        if len(fit_points) >= 3:
+            p0, pm, p1 = fit_points[0], fit_points[len(fit_points) // 2], fit_points[-1]
+            # Convert midpoint pm on curve into exact quadratic Bézier control point pc = 2*pm - 0.5*(p0+p1)
+            cx = round(2.0 * pm[0] - 0.5 * (p0[0] + p1[0]), 1)
+            cy = round(2.0 * pm[1] - 0.5 * (p0[1] + p1[1]), 1)
+            self._splines.append((layer, [p0, (cx, cy), p1], color))
+
+    def flush_splines(self) -> int:
+        """Create all queued native AutoCAD SPLINE entities via fast zero-prompt entmake."""
+        if not self._splines:
+            return 0
+        forms = []
+        for lay, pts, col in self._splines:
+            (x0, y0), (cx, cy), (x1, y1) = pts[0], pts[1], pts[2]
+            forms.append(
+                f'(entmake (list (cons 0 "SPLINE") (cons 100 "AcDbEntity") (cons 8 {_lsp_str(lay)}) '
+                f'(cons 62 {col}) (cons 100 "AcDbSpline") (cons 210 (quote (0.0 0.0 1.0))) '
+                f'(cons 70 8) (cons 71 2) (cons 72 6) (cons 73 3) (cons 74 0) '
+                f'(cons 42 1e-7) (cons 43 1e-7) '
+                f'(cons 40 0.0) (cons 40 0.0) (cons 40 0.0) (cons 40 1.0) (cons 40 1.0) (cons 40 1.0) '
+                f'(cons 10 (list {x0} {y0} 0.0)) (cons 10 (list {cx} {cy} 0.0)) (cons 10 (list {x1} {y1} 0.0))))'
+            )
+        res = server.run_lisp(
+            f'(setq _sc 0) (foreach _x (list {" ".join(forms)}) (if _x (setq _sc (1+ _sc)))) _sc',
+            timeout=120,
+        )
+        n = int(res.strip())
+        self._splines.clear()
+        return n
+
     def add_dim_linear_batch(
         self,
         layer: str,
         dims: list[tuple[str, tuple[float, float], tuple[float, float], tuple[float, float]]],
         dimstyle: str = "睿光标注",
-        dimtxt: float = 135.0,
-        dimasz: float = 65.0,
-        copy_deltas: list[tuple[float, float]] | None = None,
+        dimtxt: float = 115.0,
+        dimasz: float = 48.0,
+        dimcol: int = 220,
     ) -> int:
-        """Create real, native, visible AutoCAD DIMENSION entities via _.DIMLINEAR with OSMODE=0, optionally copying them."""
+        """Create real, native, visible AutoCAD DIMENSION entities via _.DIMLINEAR with OSMODE=0."""
         if not dims:
             return 0
         cmds = [
@@ -286,11 +363,17 @@ class RigvonCadSession:
             f'(if (tblsearch "DIMSTYLE" {_lsp_str(dimstyle)}) (command "_.-DIMSTYLE" "_R" {_lsp_str(dimstyle)}))',
             f'(setvar "DIMTXT" {dimtxt})',
             f'(setvar "DIMASZ" {dimasz})',
-            '(setvar "DIMEXO" 40.0)',
-            '(setvar "DIMEXE" 60.0)',
-            '(setvar "DIMGAP" 35.0)',
+            f'(setvar "DIMCLRD" {dimcol})',
+            f'(setvar "DIMCLRE" {dimcol})',
+            f'(setvar "DIMCLRT" {dimcol})',
+            '(setvar "DIMEXO" 35.0)',
+            '(setvar "DIMEXE" 50.0)',
+            '(setvar "DIMGAP" 28.0)',
             '(setvar "DIMDEC" 0)',
             '(setvar "DIMSCALE" 1.0)',
+            '(setvar "DIMTAD" 1)',
+            '(setvar "DIMTIH" 0)',
+            '(setvar "DIMTOH" 0)',
             '(setq _dim_ss (ssadd))',
         ]
         for kind, p1, p2, lpt in dims:
@@ -299,16 +382,12 @@ class RigvonCadSession:
                 f'(command "_.DIMLINEAR" (list {p1[0]} {p1[1]} 0.0) (list {p2[0]} {p2[1]} 0.0) "{orient}" (list {lpt[0]} {lpt[1]} 0.0))'
             )
             cmds.append('(if (entlast) (ssadd (entlast) _dim_ss))')
-        if copy_deltas:
-            for dx, dy in copy_deltas:
-                cmds.append(f'(command "_.COPY" _dim_ss "" (quote (0.0 0.0 0.0)) (list {dx} {dy} 0.0))')
         cmds.append('(setvar "CLAYER" "0")')
         cmds.append('(sslength _dim_ss)')
         res = server.run_lisp("\n".join(cmds), timeout=180)
         return int(res.strip())
 
     def flush(self, chunk_size: int = 180, regen: bool = True) -> int:
-        """Send queued entities to AutoCAD in serial batches and return drawn count."""
         total = 0
         for i in range(0, len(self._forms), chunk_size):
             batch = self._forms[i:i + chunk_size]
@@ -327,7 +406,6 @@ class RigvonCadSession:
         pdf_jobs: list[tuple[Path, tuple[float, float, float, float]]],
         ctb: str = "acad.ctb",
     ) -> None:
-        """Save work DWG, copy to final Chinese path, and export ALL A3 PDFs in ONE single run_lisp call."""
         server.autocad_file("save")
         final_dwg.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(self.work_dwg, final_dwg)
@@ -349,7 +427,7 @@ class RigvonCadSession:
             )
 
         plot_cmds.append('"pdf_batch_ok"')
-        server.run_lisp("\n".join(plot_cmds), timeout=240)
+        server.run_lisp("\n".join(plot_cmds), timeout=300)
         for tmp_pdf, final_pdf in tmp_pairs:
             final_pdf.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(tmp_pdf, final_pdf)

@@ -5,10 +5,11 @@
 ## 仓库结构
 
 - `skill/rigvon-cad-drawing/`：可喂给任意 AI 的专用绘图 Skill（含 [SKILL.md](skill/rigvon-cad-drawing/SKILL.md) 与 [drawing-rules.md](skill/rigvon-cad-drawing/references/drawing-rules.md)）
-- `autocad-mac-mcp/`：基于 `medjbilou/autocad-mac-mcp`（MIT）深度适配 Mac 简体中文版 AutoCAD 2026 的 MCP 服务（已修复版本检测、中文菜单、豆包/中文输入法拦截、GB18030 编码、`FILEDIA` 报错与安全弹窗自动审批）
-- `scripts/rigvon_layout_engine.py`：核心布局引擎（方案 PDF 外框尺寸线亚毫米级仿射映射、避墙自动灯具尺寸标注、分区正交 220V/DALI/EIB 走线、灯带平滑弧线布线）
-- `scripts/cad_engine.py`：可复用 Python 绘图与单次批量 A3 PDF 导出引擎（`RigvonCadSession`，内置 `(0,0)` 归心标准图块与防息屏保护）
-- `templates/rigvon_template.dwg` & `templates/knx_system_diagram_tpl.lsp`：睿光智能标准空白模板（含 `RIGVON-*` 图层、文字/标注样式、`新图框` 与 `说明` 图例）及 KNX 电箱与总线系统图矢量母版
+- `autocad-mac-mcp/`：基于 `medjbilou/autocad-mac-mcp`（MIT）深度适配 Mac 简体中文版 AutoCAD 2026 的 MCP 服务（已修复版本检测、中文菜单、豆包/中文输入法拦截、GB18030 编码、`FILEDIA` 报错、`AXRaise` 窗口置顶与安全弹窗自动审批）
+- `scripts/build_standard_template.py`：一键构建零缺陷空白母版 `templates/rigvon_standard.dwg`（清除全部 `5.7e7` 旧块并注入 13 个 `(0,0)` 归心标准图块与满宽 `RV_LEGEND_BAR`）
+- `scripts/rigvon_layout_engine.py`：v4 工程级核心算法引擎（方案 PDF 尺寸线仿射映射、面板贴墙吸附与旋转、窗帘盒满宽匹配、去重避墙灯具标注、4 回路 220V vs 双总线 DALI、本房检修口原生 `SPLINE` 灯带走线、贴墙 EIB 总线、光束角自动分配）
+- `scripts/cad_engine.py`：可复用模块化 AutoCAD 执行与单次批量 ISO A3 PDF 导出引擎（`RigvonCadSession`，内置防息屏保护、模块化底图/外框标注打包、原生 `entmake SPLINE`）
+- `templates/rigvon_standard.dwg` & `templates/knx_system_diagram_tpl.lsp`：64 KB 零缺陷标准空白母版及 KNX 电箱与总线系统图矢量母版
 - `docs/`：绘图规范提取报告 [rigvon-cad-spec-v1.md](docs/rigvon-cad-spec-v1.md) 与使用说明 [USER_GUIDE.md](docs/USER_GUIDE.md)
 - `setup.sh` & `mcp_config.example.json`：新机一键环境初始化与 MCP 配置示例
 

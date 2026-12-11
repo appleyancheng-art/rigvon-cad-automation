@@ -3,12 +3,12 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-echo "=== 1. Checking uv & Python ezdxf ==="
+echo "=== 1. Checking uv & Python runtime dependencies ==="
 if ! command -v uv >/dev/null 2>&1; then
   echo "uv not found. Install via: curl -LsSf https://astral.sh/uv/install.sh | sh"
   exit 1
 fi
-python3 -c "import ezdxf" 2>/dev/null || pip3 install ezdxf
+uv run --with "mcp>=1.2,<2" --with pyproj --with pymupdf --with ezdxf python3 -c "import mcp, pyproj, pymupdf, ezdxf; print('Deps OK')"
 
 echo "=== 2. Syncing Skill to ~/.gemini/config/skills/rigvon-cad-drawing ==="
 mkdir -p "$HOME/.gemini/config/skills/rigvon-cad-drawing"

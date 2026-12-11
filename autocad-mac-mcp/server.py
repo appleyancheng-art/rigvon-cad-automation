@@ -208,7 +208,8 @@ def _send_keys(text: str) -> None:
         subprocess.run(["open", "-b", BUNDLE], capture_output=True, timeout=10)
         _osa(
             f'tell application id "{BUNDLE}" to activate',
-            f'tell application "System Events" to set frontmost of (first process whose bundle identifier is "{BUNDLE}") to true',
+            f'tell application "System Events" to tell (first process whose bundle identifier is "{BUNDLE}") to set frontmost to true',
+            f'tell application "System Events" to tell (first process whose bundle identifier is "{BUNDLE}") to if (count of windows) > 0 then perform action "AXRaise" of window 1',
             "delay 0.3",
         )
         front = subprocess.run(["osascript", "-e", 'tell application "System Events" to get bundle identifier of first process whose frontmost is true'], capture_output=True, text=True, timeout=10).stdout.strip()
@@ -559,7 +560,7 @@ def autocad_file(action: str, path: str = "") -> str:
         autocad_file("open", orig)
         return f"dxf written to {path}; reopened {Path(orig).name}"
     if a == "export_pdf":
-        return run_lisp(f'(command "_.-PLOT" "_Y" "Model" "DWG To PDF.pc3" "ISO A1 (841.00 x 594.00 MM)" "_M" "_L" "_N" "_E" "_F" "_C" "_Y" "" "_Y" "_N" "_N" {_lsp_str(path)} "_N" "_Y") "pdf written"', 600)
+        return run_lisp(f'(command "_.-PLOT" "_Y" "Model" "DWG To PDF.pc3" "ISO A3 (420.00 x 297.00 MM)" "_M" "_L" "_N" "_E" "_F" "_C" "_Y" "acad.ctb" "_Y" "_A" {_lsp_str(path)} "_N" "_Y") "pdf written"', 600)
     if a == "close":  # typed CLOSE is ignored on Mac; use the File menu. Unsaved changes -> dialog (see autocad_gui)
         name = run_lisp('(getvar "DWGNAME")').strip('"')
         for file_menu, close_item in (("File", "Close"), ("文件", "关闭")):

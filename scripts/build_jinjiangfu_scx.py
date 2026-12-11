@@ -319,6 +319,12 @@ def main() -> None:
         f'(entmake (list \'(0 . "INSERT") \'(100 . "AcDbEntity") \'(8 . "0") \'(100 . "AcDbBlockReference") (cons 2 "{bn}") (list 10 0.0 0.0 0.0) \'(41 . 1.0) \'(42 . 1.0) \'(43 . 1.0) \'(50 . 0.0)))'
         for bn in keep_blks
     )
+    # Stage our 8-linetype library into TRUSTEDPATHS for clean _.-LINETYPE loading
+    stage_lin = Path.home() / ".acmcp" / "stages" / "rigvon_scx.lin"
+    stage_lin.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "templates" / "rigvon_scx.lin", stage_lin)
+    lin_s = str(stage_lin).replace("\\", "/")
+
     norm_lines.append(f"""
     (setq _ss (ssget "X" '((410 . "Model"))))
     (if _ss (command "_.ERASE" _ss ""))
@@ -327,14 +333,19 @@ def main() -> None:
     (setq _ss (ssget "X" '((410 . "Model"))))
     (if _ss (command "_.ERASE" _ss ""))
 
-    ; Fix Mac-safe fonts on text styles
-    (foreach _st '("Standard" "CHN" "111" "_TEL_DIM" "思源黑体" "黑体" "宋体" "Arial")
+    ; Fix Mac-safe fonts on text styles (including cable_text so ALL embedded linetype text renders crisply!)
+    (foreach _st '("Standard" "cable_text" "CHN" "111" "_TEL_DIM" "思源黑体" "黑体" "宋体" "Arial")
       (if (tblsearch "STYLE" _st)
         (progn
           (setq _se (entget (tblobjname "STYLE" _st)))
           (setq _se (subst (cons 3 "Arial Unicode MS") (assoc 3 _se) _se))
           (if (assoc 4 _se) (setq _se (subst (cons 4 "") (assoc 4 _se) _se)))
           (entmod _se))))
+
+    ; Reload ALL 8 Rigvon custom cable linetypes with balanced text spacing!
+    (setvar "EXPERT" 5)
+    (foreach _lt '("CAT6_LINE" "BVR2X4_LINE" "BV2X1.5_LINE" "RVV2X1.5_LINE" "KNX_LINE" "LED_LINE" "EIB" "RVVSP2X1_5_LONG")
+      (command "_.-LINETYPE" "_L" _lt "{lin_s}" ""))
 
     ; Create clean Rigvon SCX semantic layers
     (defun _mk_lay (_nm _col _lt)
@@ -483,8 +494,6 @@ def main() -> None:
         if cx < 5500.0 or near_pt(cx, cy, p3_ir_cx, p3_ir_cy, 150.0):
             continue
         lt = pl["lt"] if pl["lt"] not in ("ByLayer", "ByBlock") else "Continuous"
-        if lt == "CAT6_LINE":
-            lt = "RVVSP2X1_5_LONG"
         col = 7 if pl["color"] in (0, 256) else pl["color"]
         b.add_lwpoly(map_wire_layer("P003", col, lt), [(ox3 + p[0], p[1]) for p in pl["pts"]], closed=pl["closed"], color=col, ltype=lt, ltscale=pl["lts"], const_width=pl["cw"])
     for t in data["P003"]["texts"]:
@@ -656,6 +665,24 @@ def main() -> None:
     print(f"   Saved DWG: {OUT_DWG} ({OUT_DWG.stat().st_size:,} bytes)")
     for pdf_p, _ in pdf_jobs:
         print(f"   PDF {pdf_p.name}: {pdf_p.stat().st_size if pdf_p.exists() else 0:,} bytes")
+
+    # 7. Merge all 10 ISO A3 vector PDFs into ONE single 10-page bookmarked PDF!
+    import pymupdf
+    merged_pdf = ROOT / "outputs" / "锦江府KNX智能施工图_沈晨笑标准版_全10页.pdf"
+    merged = pymupdf.open()
+    toc = []
+    for idx, (sno, title) in enumerate(SHEET_TITLES, start=1):
+        sp = OUT_PDF_DIR / f"{sno}.pdf"
+        if sp.exists():
+            src = pymupdf.open(sp)
+            merged.insert_pdf(src)
+            src.close()
+            toc.append([1, f"{sno} {title}", idx])
+    merged.set_toc(toc)
+    merged_pdf.unlink(missing_ok=True)
+    merged.save(str(merged_pdf), deflate=True, garbage=3)
+    merged.close()
+    print(f"7. Merged 10-page bookmarked ISO A3 PDF: {merged_pdf} ({merged_pdf.stat().st_size:,} bytes)")
 
 
 if __name__ == "__main__":

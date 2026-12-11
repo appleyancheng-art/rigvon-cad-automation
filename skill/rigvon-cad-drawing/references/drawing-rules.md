@@ -41,6 +41,14 @@
 | `SCX-标注-灯具定位` | `44` | `Continuous` | `1.0` | `0.0` | P008 天花灯具定位尺寸标注 |
 | `SCX-底图-灰阶` | `8`（中灰） | `Continuous` | `1.0` | `0.0` | P003–P007、P009 灰阶降噪建筑底图 |
 
+### 2.1 自定义文字线型库（`templates/rigvon_scx.lin`）
+
+8 种标准带文字复杂线型均已写入 `templates/rigvon_scx.lin`、`templates/rigvon_scx_standard.dwg` 与本机 AutoCAD `acadiso.lin`（名称以 `X` 替代非法通配符 `*`，显示文字原样保留 `*`）：
+
+- `CAT6_LINE`（`----CAT6----`）、`BVR2X4_LINE`（`----BVR2*4----`）、`BV2X1.5_LINE`（`----BV2*1.5----`）、`RVV2X1.5_LINE`（`----RVV2*1.5----`）
+- `KNX_LINE`（`----KNX----`）、`LED_LINE`（`----LED----`）、`EIB`（`----EIB----`）、`RVVSP2X1_5_LONG`（`----RVVSP2*1.5----`）
+- 必须确保 `Standard` 与 `cable_text` 文字样式均指向 `Arial Unicode MS` 且清空 Windows SHX 大字体，并用 `EXPERT=5` 加载 `templates/rigvon_scx.lin`，方可使粗多段线（`cw=20`）正常呈现内嵌线型代码文字。
+
 ---
 
 ## 3. 工程布线与排版硬规则

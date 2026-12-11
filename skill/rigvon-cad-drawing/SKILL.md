@@ -10,11 +10,12 @@ description: 按照“睿光智能”绘图规范（沈晨笑标准版 v2.0）�
 
 ## 核心资产位置
 
-- **零缺陷空白主母版（654 KB，内置 24 个 1:1 `(0,0)` 归心标准图块、13 个 `SCX-*` 语义图层与全部原版复杂线型）**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/templates/rigvon_scx_standard.dwg`
+- **零缺陷空白主母版（687 KB，内置 24 个 1:1 `(0,0)` 归心标准图块、13 个 `SCX-*` 语义图层与全部 8 种睿光自定义文字线型）**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/templates/rigvon_scx_standard.dwg`
+- **8 种睿光自定义线缆文字线型定义文件（`CAT6_LINE` / `BVR2X4_LINE` / `BV2X1.5_LINE` / `RVV2X1.5_LINE` / `KNX_LINE` / `LED_LINE` / `EIB` / `RVVSP2X1_5_LONG`）**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/templates/rigvon_scx.lin`（一键重载与同步至本机 `acadiso.lin`：`scripts/load_scx_linetypes.py`）
 - **24 个标准图块尺寸与元数据目录**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/templates/scx_native_blocks.json`
 - **母版一键构建脚本**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/scripts/build_scx_template.py`
 - **沈晨笑标准版可复用成图引擎**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/scripts/scx_builder.py`
-- **AutoCAD 会话与单次批量 PDF 导出引擎**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/scripts/cad_engine.py`
+- **AutoCAD 会话、单次批量 PDF 导出与带书签合并引擎**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/scripts/cad_engine.py`、`scripts/export_and_merge_pdf.py`
 - **完整绘图规范细则**：[drawing-rules.md](references/drawing-rules.md)（及仓库文档 `docs/rigvon-cad-spec-scx-v2.md`）
 - **AutoCAD Mac MCP 服务**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/autocad-mac-mcp/server.py`
 
@@ -47,5 +48,5 @@ description: 按照“睿光智能”绘图规范（沈晨笑标准版 v2.0）�
 1. **系统变量初始化**：沈晨笑标准版必须设定 `LTSCALE = 10.0`、`CELTSCALE = 0.3`、`INSUNITS = 4`、`OSMODE = 0`、`CMDECHO = 0`；**严禁**设置 `BACKGROUNDPLOT` 或 `FILEDIA`（Mac AutoCAD 2026 拒绝这两项系统变量并报错）。
 2. **输入法与弹窗防卡死**：`autocad-mac-mcp/server.py` 发送按键前已自动切 `TISCopyCurrentASCIICapableKeyboardInputSource`（防止豆包中文输入法吞掉首字符 `(` 误触发 `LOAD` 弹窗），并对 `-1719` 辅助功能权限错误与「文件已恢复」弹窗做了快速处理；若出现右侧宽屏黑边遮挡，执行 AutoCAD 菜单「窗口 → 重置选项板」即可恢复。
 3. **块插入一律用 `entmake INSERT`**：严禁用命令行 `_.-INSERT` 插入块或外部 DWG（Mac 版统一比例块提示数不同且外部路径易卡死）；同类底图直接同库 `_.-BLOCK` 打包，再用 `entmake INSERT` 瞬时零弹窗放置，且 **绝对禁止给 `INSERT` 附带 `48` 组码**。
-4. **`LWPOLYLINE` 定宽顺序**：`(cons 43 20.0)` 必须严格放在 `(100 . "AcDbPolyline") (90 . N) (70 . flag)` 之后，否则线宽静默失效。
+4. **`LWPOLYLINE` 定宽顺序与复杂线型字体**：`(cons 43 20.0)` 必须严格放在 `(100 . "AcDbPolyline") (90 . N) (70 . flag)` 之后，否则线宽静默失效；同时必须将 `Standard` 与历史样式 `cable_text` 的字体均映射为 `Arial Unicode MS` 并清空大字体 `4=""`，再用 `EXPERT=5` 从 `templates/rigvon_scx.lin` 重载全部 8 种线型（线型名严禁含 `*`，统一用 `X` 代替），确保 Mac 上线上文字（`EIB`/`RVVSP2*1.5`/`LED`/`CAT6`/`BVR2*4`/`BV2*1.5`/`RVV2*1.5`/`KNX`）完整渲染不丢字。
 5. **单次批量出图与双重视觉验收**：所有 `_.-PLOT`（`DWG To PDF.pc3`、`ISO A3 (420.00 x 297.00 MM)`、`acad.ctb`）必须在**单次 `run_lisp`** 内串行发完；交付前必须用 `pymupdf` 渲染 **10 页全页并排对照图 + 400 DPI 关键图块/模块/插座特写**，人工目视确认零错位、零压字、零丢线后方可交付。

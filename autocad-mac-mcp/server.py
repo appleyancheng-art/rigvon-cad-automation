@@ -543,7 +543,11 @@ def autocad_dialog(press: str = "") -> str:
     if press:
         if press not in d["buttons"]:
             raise ValueError(f"button {press!r} not in {d['buttons']}")
-        _osa(f'tell application "System Events" to tell process "AutoCAD" to click button "{press}" of window 1')
+        _osa(
+            f'tell application id "{BUNDLE}" to activate',
+            "delay 0.25",
+            f'tell application "System Events" to tell process "AutoCAD" to click button "{press}" of window 1',
+        )
         time.sleep(1)
         return f"pressed {press}; was: {d['text']}"
     return f"buttons {d['buttons']}: {d['text']}"

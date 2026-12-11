@@ -269,7 +269,13 @@ def main() -> None:
         for _, dst, *_ in block_specs
     )
 
-    # Make sure modelspace is empty, fix Mac-safe fonts on text styles, create standard SCX layers, and PURGE all old junk!
+    # Stage our 8-linetype library into TRUSTEDPATHS for clean _.-LINETYPE loading
+    stage_lin = Path.home() / ".acmcp" / "stages" / "rigvon_scx.lin"
+    stage_lin.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "templates" / "rigvon_scx.lin", stage_lin)
+    lin_s = str(stage_lin).replace("\\", "/")
+
+    # Make sure modelspace is empty, fix Mac-safe fonts on text styles, reload 8 custom linetypes, create standard SCX layers, and PURGE all old junk!
     lisp_lines.append(f"""
     (setq _ss (ssget "X" '((410 . "Model"))))
     (if _ss (command "_.ERASE" _ss ""))
@@ -285,14 +291,19 @@ def main() -> None:
     (setq _ss (ssget "X" '((410 . "Model"))))
     (if _ss (command "_.ERASE" _ss ""))
 
-    ; Fix Mac-safe fonts for text styles (especially _TEL_DIM which vanished on Mac because of HZTXT!)
-    (foreach _st '("Standard" "CHN" "111" "_TEL_DIM" "思源黑体" "黑体" "宋体" "Arial")
+    ; Fix Mac-safe fonts for text styles (including cable_text so embedded linetype text renders crisply!)
+    (foreach _st '("Standard" "cable_text" "CHN" "111" "_TEL_DIM" "思源黑体" "黑体" "宋体" "Arial")
       (if (tblsearch "STYLE" _st)
         (progn
           (setq _se (entget (tblobjname "STYLE" _st)))
           (setq _se (subst (cons 3 "Arial Unicode MS") (assoc 3 _se) _se))
           (if (assoc 4 _se) (setq _se (subst (cons 4 "") (assoc 4 _se) _se)))
           (entmod _se))))
+
+    ; Reload ALL 8 Rigvon custom cable linetypes with balanced text spacing
+    (setvar "EXPERT" 5)
+    (foreach _lt '("CAT6_LINE" "BVR2X4_LINE" "BV2X1.5_LINE" "RVV2X1.5_LINE" "KNX_LINE" "LED_LINE" "EIB" "RVVSP2X1_5_LONG")
+      (command "_.-LINETYPE" "_L" _lt "{lin_s}" ""))
 
     ; Create clean Rigvon SCX semantic layers (preserving exact SCX color & linetype convention!)
     (defun _mk_lay (_nm _col _lt / _el)

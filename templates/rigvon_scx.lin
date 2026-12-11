@@ -1,0 +1,20 @@
+;; Rigvon IntelliCasa (睿光智能 - 沈晨笑标准版 v2.0) Custom Cable Linetypes
+;; All linetype names strictly follow AutoCAD symbol naming rules (no '*' wildcard in names;
+;; '*' is preserved inside quoted display strings). Uses ASCII dashes to avoid encoding mojibake.
+
+*CAT6_LINE,CAT6 line ----CAT6----CAT6----CAT6----
+A,12.7,-5.08,["CAT6",STANDARD,S=2.54,U=0.0,X=-2.54,Y=-1.27],-7.80
+*BVR2X4_LINE,BVR2*4 line ----BVR2*4----BVR2*4----BVR2*4----
+A,12.7,-5.08,["BVR2*4",STANDARD,S=2.54,U=0.0,X=-2.54,Y=-1.27],-11.50
+*BV2X1.5_LINE,BV2*1.5 line ----BV2*1.5----BV2*1.5----BV2*1.5----
+A,12.7,-5.08,["BV2*1.5",STANDARD,S=2.54,U=0.0,X=-2.54,Y=-1.27],-12.50
+*RVV2X1.5_LINE,RVV2*1.5 line ----RVV2*1.5----RVV2*1.5----RVV2*1.5----
+A,12.7,-5.08,["RVV2*1.5",STANDARD,S=2.54,U=0.0,X=-2.54,Y=-1.27],-14.50
+*KNX_LINE,KNX line ----KNX----KNX----KNX----KNX----
+A,12.7,-5.08,["KNX",STANDARD,S=2.54,U=0.0,X=-2.54,Y=-1.27],-5.50
+*LED_LINE,LED line ----LED----LED----LED----LED----
+A,12.7,-5.08,["LED",STANDARD,S=2.54,U=0.0,X=-2.54,Y=-1.27],-5.50
+*EIB,EIB ----EIB--------EIB--------
+A,100,-15,["EIB",STANDARD,S=30,U=0.0,X=0.0,Y=-12.0],-90
+*RVVSP2X1_5_LONG,RVVSP2*1.5 ----RVVSP2*1.5--------RVVSP2*1.5----
+A,180,-20,["RVVSP2*1.5",STANDARD,S=26,U=0.0,X=0.0,Y=-11.0],-235

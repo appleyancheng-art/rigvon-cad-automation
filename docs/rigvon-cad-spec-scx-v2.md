@@ -53,6 +53,25 @@
 | 灰阶建筑底图 | `SCX-底图-灰阶` | `8`（中灰） | `Continuous` | `1.0` | `0.0` | P003–P007、P009 淡化底图 |
 | 图框与图例文字 | `SCX-图框` / `SCX-图例与文字` | `7`（黑） | `Continuous` | `1.0` | `0.0` | 标题栏、左侧图例（`h=255`，`Arial Unicode MS` / `SimHei`） |
 
+### 3.1 睿光 8 种自定义线缆文字线型库（`templates/rigvon_scx.lin`）
+
+全部 8 种带文字复杂线型统一维护于 [`templates/rigvon_scx.lin`](../templates/rigvon_scx.lin)，由 [`scripts/load_scx_linetypes.py`](../scripts/load_scx_linetypes.py) 同步预装进零缺陷母版 `templates/rigvon_scx_standard.dwg` 与本机 AutoCAD 2026 支持文件 `acadiso.lin`（首次写入自动留存 `acadiso.lin.rigvon_bak` 备份）：
+
+| AutoCAD 线型名（规范合法名） | 线上显示文字 | 典型用途 |
+| :--- | :--- | :--- |
+| `CAT6_LINE` | `----CAT6----` | 网络六类网线 / AP 通讯线 |
+| `BVR2X4_LINE` | `----BVR2*4----` | `BVR 2×4` 电源主线 |
+| `BV2X1.5_LINE` | `----BV2*1.5----` | `BV 2×1.5` 照明分支线 |
+| `RVV2X1.5_LINE` | `----RVV2*1.5----` | `RVV 2×1.5` 护套控制/电源线 |
+| `KNX_LINE` | `----KNX----` | 通用 KNX 总线（小比例） |
+| `LED_LINE` | `----LED----` | P006/P007 吊顶与木作红虚线灯带 |
+| `EIB` | `----EIB----` | P003 KNX 总线（`2*2*0.8`，大比例与平面适配） |
+| `RVVSP2X1_5_LONG` | `----RVVSP2*1.5----` | P003/P005 DALI 通讯屏蔽线（大比例与平面适配） |
+
+> **Mac 版 AutoCAD 线型防错规则**：
+> 1. AutoCAD 禁止线型**名称**中出现通配符 `*`，因此线型名统一用 `X` 替代（如 `BVR2X4_LINE`、`BV2X1.5_LINE`、`RVV2X1.5_LINE`），引号内的线上**显示文字**仍完整保留 `BVR2*4`、`BV2*1.5`、`RVV2*1.5`。
+> 2. 所有线型文字样式均绑定 `Standard`（且同步将历史样式 `cable_text` 字体重映射为 `Arial Unicode MS`、清空 Windows SHX 大字体 `4=""`），确保 Mac 上即便是定宽 `cw=20` 的粗 `LWPOLYLINE` 也能清晰显示线上文字、绝不退化为光杆实线。
+
 ---
 
 ## 四、零缺陷母版 24 个标准归心图块清单

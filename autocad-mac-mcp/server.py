@@ -206,11 +206,15 @@ def _send_keys(text: str) -> None:
     prev = _frontmost()
     for _ in range(10):
         subprocess.run(["open", "-b", BUNDLE], capture_output=True, timeout=10)
-        _osa(f'tell application id "{BUNDLE}" to activate', "delay 0.3")
+        _osa(
+            f'tell application id "{BUNDLE}" to activate',
+            f'tell application "System Events" to set frontmost of (first process whose bundle identifier is "{BUNDLE}") to true',
+            "delay 0.3",
+        )
         front = subprocess.run(["osascript", "-e", 'tell application "System Events" to get bundle identifier of first process whose frontmost is true'], capture_output=True, text=True, timeout=10).stdout.strip()
         if front == BUNDLE:
             break
-        time.sleep(0.2)
+        time.sleep(0.25)
     else:
         raise RuntimeError(f"AutoCAD is not frontmost (got {front!r}); refusing to type")
     restore_ime = _switch_to_ascii_input_source()
@@ -219,9 +223,9 @@ def _send_keys(text: str) -> None:
         _osa(
             'tell application "System Events" to key code 53',  # Esc
             'tell application "System Events" to key code 53',
-            "delay 0.1",
+            "delay 0.2",
             f'tell application "System Events" to keystroke "{text}"',
-            "delay 0.1",
+            "delay 0.25",
             'tell application "System Events" to key code 36',  # Return
         )
         time.sleep(0.3)

@@ -6,8 +6,9 @@
 
 - `skill/rigvon-cad-drawing/`：可喂给任意 AI 的专用绘图 Skill（含 [SKILL.md](skill/rigvon-cad-drawing/SKILL.md) 与 [drawing-rules.md](skill/rigvon-cad-drawing/references/drawing-rules.md)）
 - `autocad-mac-mcp/`：基于 `medjbilou/autocad-mac-mcp`（MIT）深度适配 Mac 简体中文版 AutoCAD 2026 的 MCP 服务（已修复版本检测、中文菜单、豆包/中文输入法拦截、GB18030 编码、`FILEDIA` 报错与安全弹窗自动审批）
-- `scripts/cad_engine.py`：可复用 Python 绘图与 A3 PDF 导出引擎（`RigvonCadSession`）
-- `templates/rigvon_template.dwg`：睿光智能标准空白模板（含 `RIGVON-*` 图层、文字/标注样式、`新图框` 与标准设备图块）
+- `scripts/rigvon_layout_engine.py`：核心布局引擎（方案 PDF 外框尺寸线亚毫米级仿射映射、避墙自动灯具尺寸标注、分区正交 220V/DALI/EIB 走线、灯带平滑弧线布线）
+- `scripts/cad_engine.py`：可复用 Python 绘图与单次批量 A3 PDF 导出引擎（`RigvonCadSession`，内置 `(0,0)` 归心标准图块与防息屏保护）
+- `templates/rigvon_template.dwg` & `templates/knx_system_diagram_tpl.lsp`：睿光智能标准空白模板（含 `RIGVON-*` 图层、文字/标注样式、`新图框` 与 `说明` 图例）及 KNX 电箱与总线系统图矢量母版
 - `docs/`：绘图规范提取报告 [rigvon-cad-spec-v1.md](docs/rigvon-cad-spec-v1.md) 与使用说明 [USER_GUIDE.md](docs/USER_GUIDE.md)
 - `setup.sh` & `mcp_config.example.json`：新机一键环境初始化与 MCP 配置示例
 

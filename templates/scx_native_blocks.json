@@ -1,0 +1,313 @@
+{
+  "edition": "沈晨笑标准版 (Shen Chenxiao Edition v2.0)",
+  "source_sample": "锦江府KNX智能施工图.dwg",
+  "template_file": "templates/rigvon_scx_standard.dwg",
+  "sheet_a3_size": [
+    27181.9,
+    19221.5
+  ],
+  "blocks": {
+    "SCX_KNX_LOGO": {
+      "source_block": "KNX图标",
+      "extract_scale": 0.01,
+      "anchor": "center",
+      "width": 4225.379,
+      "height": 2009.632,
+      "orig_min_xy": [
+        -2787.91,
+        3979.26
+      ]
+    },
+    "SCX_RIGVON_LOGO": {
+      "source_block": "LOGO英文",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 3180.574,
+      "height": 447.314,
+      "orig_min_xy": [
+        -399598.59,
+        -431120.37
+      ]
+    },
+    "SCX_SMART_BOX": {
+      "source_block": "SC-智能中央控制箱体",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 981.411,
+      "height": 430.05,
+      "orig_min_xy": [
+        -1205227.49,
+        399125.66
+      ]
+    },
+    "SCX_POWER_BOX": {
+      "source_block": "强电箱",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 599.945,
+      "height": 262.891,
+      "orig_min_xy": [
+        2056593.02,
+        28118.26
+      ]
+    },
+    "SCX_AC_HATCH": {
+      "source_block": "0814JIANXIUK",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 400.001,
+      "height": 400.001,
+      "orig_min_xy": [
+        478582.91,
+        -300748.71
+      ]
+    },
+    "SCX_KNX_PANEL": {
+      "source_block": "开关",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 120.0,
+      "height": 120.001,
+      "orig_min_xy": [
+        2033146.58,
+        -186558.55
+      ]
+    },
+    "SCX_CURTAIN_MOTOR": {
+      "source_block": "开合帘电机",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 493.621,
+      "height": 81.999,
+      "orig_min_xy": [
+        0.0,
+        -58.0
+      ]
+    },
+    "SCX_IR_EMITTER": {
+      "source_block": "_RAW_IR_EMITTER",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 420.289,
+      "height": 496.965,
+      "orig_min_xy": [
+        -206.22,
+        -214.23
+      ]
+    },
+    "SCX_SMOKE_SENSOR": {
+      "source_block": "烟雾报警器",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 116.175,
+      "height": 116.174,
+      "orig_min_xy": [
+        2020027.07,
+        32601.56
+      ]
+    },
+    "SCX_PRESENCE_SENSOR": {
+      "source_block": "传感器",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 300.165,
+      "height": 300.166,
+      "orig_min_xy": [
+        -150.09,
+        -150.08
+      ]
+    },
+    "SCX_CABINET_3ROW": {
+      "source_block": "_RAW_CABINET_3ROW",
+      "extract_scale": 0.04743,
+      "anchor": "center",
+      "width": 565.405,
+      "height": 692.452,
+      "orig_min_xy": [
+        -282.7,
+        -346.23
+      ]
+    },
+    "SCX_MOD_2P_VIGI": {
+      "source_block": "2P-VIGI",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 72.016,
+      "height": 90.02,
+      "orig_min_xy": [
+        0.0,
+        -49.51
+      ]
+    },
+    "SCX_MOD_AUX_24V": {
+      "source_block": "辅助电源",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 74.998,
+      "height": 90.0,
+      "orig_min_xy": [
+        2064732.84,
+        3744.72
+      ]
+    },
+    "SCX_MOD_KNX_PSU": {
+      "source_block": "GVS KNX 总线电源",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 72.0,
+      "height": 90.0,
+      "orig_min_xy": [
+        -36.0,
+        -90.0
+      ]
+    },
+    "SCX_MOD_DALI_2CH": {
+      "source_block": "GVS-BTDG-02-64.1两通道DALI网关",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 72.0,
+      "height": 90.0,
+      "orig_min_xy": [
+        -36.0,
+        -90.0
+      ]
+    },
+    "SCX_MOD_HOMEKIT": {
+      "source_block": "zw$62A2",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 70.0,
+      "height": 90.0,
+      "orig_min_xy": [
+        0.0,
+        -90.0
+      ]
+    },
+    "SCX_MOD_WAREMA": {
+      "source_block": "warema控制盒",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 70.0,
+      "height": 90.0,
+      "orig_min_xy": [
+        2065344.87,
+        3724.39
+      ]
+    },
+    "SCX_MOD_ACTUATOR_12": {
+      "source_block": "开闭执行器",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 216.011,
+      "height": 89.999,
+      "orig_min_xy": [
+        2065400.06,
+        3785.67
+      ]
+    },
+    "SCX_MOD_BREAKER_MAIN": {
+      "source_block": "总开",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 742.768,
+      "height": 1856.974,
+      "orig_min_xy": [
+        2045018.0,
+        36326.58
+      ]
+    },
+    "SCX_DOWNLIGHT_CROSS": {
+      "source_block": "A$C766A0141",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 142.35,
+      "height": 106.077,
+      "orig_min_xy": [
+        0.0,
+        0.0
+      ]
+    },
+    "SCX_WALL_LIGHT_STRIP": {
+      "source_block": "A$C20453021",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 280.001,
+      "height": 336.351,
+      "orig_min_xy": [
+        0.0,
+        0.0
+      ]
+    },
+    "SCX_SOCKET_STD": {
+      "source_block": "ma66",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 5.265,
+      "height": 7.621,
+      "orig_min_xy": [
+        399.75,
+        146.43
+      ]
+    },
+    "SCX_SOCKET_ALT": {
+      "source_block": "ma6",
+      "extract_scale": 1.0,
+      "anchor": "center",
+      "width": 5.265,
+      "height": 7.621,
+      "orig_min_xy": [
+        426.14,
+        136.35
+      ]
+    },
+    "SCX_FRAME_A3": {
+      "source_block": "画框",
+      "extract_scale": 1.301913,
+      "anchor": "bl",
+      "width": 27181.897,
+      "height": 19221.485,
+      "orig_min_xy": [
+        -73472944.93,
+        413045.28
+      ]
+    }
+  },
+  "final_block_table": [
+    "_ArchTick",
+    "_DotSmall",
+    "CCD_Leader_Dot",
+    "CCD_Dimension_Tick",
+    "CCD_Leader_Arrow",
+    "hl_arrow2",
+    "骑鲸机电_引线样式",
+    "骑鲸机电_箭头样式",
+    "A",
+    "_Dot",
+    "_Oblique",
+    "YQTICK",
+    "SCX_KNX_LOGO",
+    "SCX_RIGVON_LOGO",
+    "SCX_SMART_BOX",
+    "SCX_POWER_BOX",
+    "SCX_AC_HATCH",
+    "SCX_KNX_PANEL",
+    "SCX_CURTAIN_MOTOR",
+    "SCX_IR_EMITTER",
+    "SCX_SMOKE_SENSOR",
+    "SCX_PRESENCE_SENSOR",
+    "SCX_CABINET_3ROW",
+    "SCX_MOD_2P_VIGI",
+    "SCX_MOD_AUX_24V",
+    "SCX_MOD_KNX_PSU",
+    "SCX_MOD_DALI_2CH",
+    "SCX_MOD_HOMEKIT",
+    "SCX_MOD_WAREMA",
+    "SCX_MOD_ACTUATOR_12",
+    "SCX_MOD_BREAKER_MAIN",
+    "SCX_DOWNLIGHT_CROSS",
+    "SCX_WALL_LIGHT_STRIP",
+    "SCX_SOCKET_STD",
+    "SCX_SOCKET_ALT",
+    "SCX_FRAME_A3"
+  ]
+}

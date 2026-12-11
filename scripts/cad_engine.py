@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "autocad-mac-mcp"))
 import server  # noqa: E402
 
-DEFAULT_TEMPLATE = ROOT / "templates" / "rigvon_standard.dwg"
+DEFAULT_TEMPLATE = ROOT / "templates" / "rigvon_scx_standard.dwg"
 
 
 def _lsp_str(v: str) -> str:
@@ -44,7 +44,9 @@ class RigvonCadSession:
         template: Path = DEFAULT_TEMPLATE,
         project_name: str = "",
         draw_date: str = "",
-        zoom_window: tuple[float, float, float, float] = (275000.0, 314000.0, 680000.0, 342000.0),
+        zoom_window: tuple[float, float, float, float] = (-2000.0, -2000.0, 320000.0, 21000.0),
+        ltscale: float = 10.0,
+        celtscale: float = 0.3,
     ) -> str:
         """Copy clean master template to work file (closing any open stale tab first!), clear modelspace, and set title metadata."""
         try:
@@ -100,8 +102,8 @@ class RigvonCadSession:
             (setvar "TRUSTEDPATHS" (strcat (getvar "TRUSTEDPATHS") ";{adir};{sdir};{tdir}"))
             (setvar "CECOLOR" "BYLAYER")
             (setvar "CELTYPE" "BYLAYER")
-            (setvar "LTSCALE" 1.0)
-            (setvar "CELTSCALE" 1.0)
+            (setvar "LTSCALE" {ltscale})
+            (setvar "CELTSCALE" {celtscale})
             (setvar "OSMODE" 0)
             (setq _ss (ssget "_X" (quote ((410 . "Model")))))
             (if _ss (progn (setq _i 0) (while (< _i (sslength _ss)) (entdel (ssname _ss _i)) (setq _i (1+ _i)))))

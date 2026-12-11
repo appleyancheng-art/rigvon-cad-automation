@@ -38,6 +38,7 @@ SAFE_DIALOGS = {
     "代理信息": "确定",
     "文件加载 - 安全问题": "加载",
     "File Loading - Security Concern": "Load",
+    "文件已恢复": "取消",
 }
 
 
@@ -68,6 +69,15 @@ def _launch() -> None:
         try:
             _osa('tell application "System Events" to tell process "AutoCAD" to get name of menu bar 1', timeout=10)
             return
+        except subprocess.CalledProcessError as e:
+            err = (e.stderr or "") + (e.stdout or "")
+            if "-1719" in err or "不允许辅助访问" in err or "not allowed assistive access" in err:
+                raise PermissionError(
+                    "macOS Accessibility denied for osascript (-1719). "
+                    "Re-enable Accessibility for Antigravity / terminal in System Settings -> Privacy & Security -> Accessibility. "
+                    f"Details: {err.strip()}"
+                ) from e
+            time.sleep(2)
         except Exception:
             time.sleep(2)
     raise TimeoutError("AutoCAD did not start within 120s")
@@ -183,18 +193,19 @@ def _switch_to_ascii_input_source():
         carbon.TISGetInputSourceProperty.restype = ctypes.c_void_p
         carbon.TISSelectInputSource.argtypes = [ctypes.c_void_p]
         carbon.TISSelectInputSource.restype = ctypes.c_int32
-        prop_id = ctypes.c_void_p.in_dll(carbon, "kTISPropertyInputSourceID")
+        carbon.TISCopyCurrentASCIICapableKeyboardInputSource.restype = ctypes.c_void_p
         prev = carbon.TISCopyCurrentKeyboardInputSource()
-        buf = ctypes.create_string_buffer(256)
-        arr = carbon.TISCreateInputSourceList(None, False)
-        for i in range(cf.CFArrayGetCount(arr)):
-            src = cf.CFArrayGetValueAtIndex(arr, i)
-            sid_ptr = carbon.TISGetInputSourceProperty(src, prop_id)
-            if sid_ptr and cf.CFStringGetCString(sid_ptr, buf, 256, 0x08000100):
-                if buf.value.decode("utf-8", errors="ignore") in ("com.apple.keylayout.ABC", "com.apple.keylayout.US"):
-                    carbon.TISSelectInputSource(src)
-                    break
-        cf.CFRelease(arr)
+        asc = carbon.TISCopyCurrentASCIICapableKeyboardInputSource()
+        if asc:
+            carbon.TISSelectInputSource(asc)
+            time.sleep(0.25)
+            carbon.TISSelectInputSource(asc)
+            cf.CFRelease(asc)
+        keep_ascii = os.environ.get("ACMCP_KEEP_FOCUS") == "1"
+        if keep_ascii:
+            if prev:
+                cf.CFRelease(prev)
+            return lambda: None
         return lambda: (carbon.TISSelectInputSource(prev), cf.CFRelease(prev)) if prev else None
     except Exception:
         return lambda: None

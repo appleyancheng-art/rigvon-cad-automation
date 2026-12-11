@@ -1,63 +1,51 @@
 ---
 name: rigvon-cad-drawing
-description: 按照“睿光智能”绘图规范在 Mac 版 AutoCAD 2026 中自动生成可编辑 CAD 施工对接图（DWG + A3 PDF）。当用户要求绘制或修改睿光智能 KNX/DALI/灯光/窗帘/电箱/施工对接图、使用睿光 CAD 模板出图、批量生成原理图或平面连线图时使用。
+description: 按照“睿光智能”绘图规范（沈晨笑标准版 v2.0）在 Mac 版 AutoCAD 2026 中自动生成可编辑 CAD 施工对接图（DWG + A3 PDF）。当用户要求绘制或修改睿光智能 KNX/DALI/灯光/窗帘/电箱/插座/施工对接图、使用睿光 CAD 模板出图、批量生成模块排布图、设备系统图或平面布线图时使用。
 ---
 
-# 睿光智能 CAD 施工对接图 Skill（v4 工程级架构）
+# 睿光智能 CAD 施工对接图 Skill（沈晨笑标准版 v2.0）
 
-本 Skill 将「睿光智能」的绘图规则与底层 Mac 版 AutoCAD 2026 执行引擎彻底解耦，支持从 **Keynote 方案 PDF + 原始建筑 CAD（`.dwg`）** 在零缺陷标准母版上生成**模块化、全矢量、可继续编辑、可正确打印**的整套 DWG 与 ISO A3 PDF 施工对接图。
+本 Skill 确立 **「沈晨笑标准版」**（基准母本：《锦江府KNX智能施工图.dwg》）为睿光智能主标准，将绘图规范与 Mac 版 AutoCAD 2026 执行引擎彻底解耦，生成**全矢量、零偏移、可继续编辑、可直接打印 ISO A3 PDF** 的整套施工对接图。
+> 早期「徐月华版（v5.1）」资产、模板与规范已完整归档至 [`archive/xuyuehua/`](../../archive/xuyuehua/README.md)，不再作为新项目默认标准。
 
-## 关键资产位置
+## 核心资产位置
 
-- **零缺陷空白标准模板（172 KB，已清除全部 `5.7×10⁷` 畸形旧块，内置 19 个 1:1 原版归心公司图块）**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/templates/rigvon_standard.dwg`（真实图块库：`templates/rigvon_native_blocks.json`，构建脚本：`scripts/build_standard_template.py`）
-- **标准 KNX 系统图矢量母版**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/templates/knx_system_diagram_tpl.lsp`
-- **绘图规范细则**：[drawing-rules.md](references/drawing-rules.md)
-- **核心布局算法引擎**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/scripts/rigvon_layout_engine.py`
-- **AutoCAD 模块化执行与批量出图引擎**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/scripts/cad_engine.py`
+- **零缺陷空白主母版（654 KB，内置 24 个 1:1 `(0,0)` 归心标准图块、13 个 `SCX-*` 语义图层与全部原版复杂线型）**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/templates/rigvon_scx_standard.dwg`
+- **24 个标准图块尺寸与元数据目录**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/templates/scx_native_blocks.json`
+- **母版一键构建脚本**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/scripts/build_scx_template.py`
+- **沈晨笑标准版可复用成图引擎**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/scripts/scx_builder.py`
+- **AutoCAD 会话与单次批量 PDF 导出引擎**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/scripts/cad_engine.py`
+- **完整绘图规范细则**：[drawing-rules.md](references/drawing-rules.md)（及仓库文档 `docs/rigvon-cad-spec-scx-v2.md`）
 - **AutoCAD Mac MCP 服务**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/autocad-mac-mcp/server.py`
 
-## 标准工作流程
+## 标准 10 页图纸体系（Modelspace 横向排布，`X=0` 起步，间距 `32000`）
 
-1. **解析方案 PDF 与原始 CAD 校准（禁止估算坐标）**
-   - 从 Keynote 方案 PDF 提取设备 BOM（机柜/电源/DALI 模块/网关/面板/传感器/开合帘/卷帘/射灯/格栅灯/主灯/灯带/线材），并与点位页矢量图元 100% 交叉核验数量；若现场增项与方案 PDF 不一致，列出差异清单请设计师确认。
-   - **外框尺寸线亚毫米级仿射映射**：分别识别方案 PDF 灯光页与设备页的外框总尺寸线，对齐原始 CAD 外框 `DIMENSION` 锚点，精确提取射灯、格栅灯、主灯/吊灯、高/中/低/木作/立面灯带、面板、传感器与窗帘坐标。
-   - **底图模块化打包与分层分工**（参考 `scripts/export_lxw_bases_v4.py`）：
-     - `P001 平面布置图`：完整保留建筑家具（展开旧版 2D `POLYLINE` 为 `LWPOLYLINE`、递归导出嵌套子块、保留块基点，严禁给 `INSERT` 加 `48` 组码导致家具丢失），裁剪越界杂线，打包为共享图块 `<PROJ>_PLAN_BASE`（纯黑打印 `color=7`），配完整外框标注块 `<PROJ>_OUTER_DIMS` 与房间名标注。
-     - `P002–P008` 技术页：彻底剥离吊顶标高文字与标高三角 `▽—`，主墙体纯黑（`color=7`）、吊顶虚线 `DASHED` 为 `250` 灰，打包为共享图块 `<PROJ>_CEIL_BASE`，配 `<PROJ>_OUTER_DIMS`（按端点几何差识别横/竖标注防止漏掉对齐竖标，保留原图小尺寸错位 `(11)` 坐标，零叠字）。
+每页精确 ISO A3 比例 **`27181.9 × 19221.5`**，图框 `SCX_FRAME_A3` 锚点精确位于左下角 `(0, 0, 0)`，右侧为品牌标准标题栏（已修正「次图→此图」），**左侧采用按需精简纵向图例（只列本页实际出现的设备与线型，禁止堆砌顶部冗长图例栏）**：
 
-2. **使用零缺陷母版与 1:1 真实归心公司图块（严禁手写近似简化块、严禁修改原模板）**
-   - `RigvonCadSession.open_blank_canvas(project_name=..., draw_date=...)` 每次构建必须通过 `autocad_drawings()` 检查全部前台与后台标签，先关闭同名旧工作图再全新复制 `rigvon_standard.dwg`（杜绝后台旧标签缓存遮蔽新母版块），并自动注入项目名/日期。
-   - **图例与平面 100% 同源铁律**：模板内置全部从公司原图 1:1 提取归心到 `(0,0)` 的真实图块，顶部图例条 `RV_LEGEND_BAR` 与平面图纸严格复用同一套图块与图层颜色：
-     - `RV_SPOT_55(80×80)`、`RV_SPOT_75(104×104)`、`RV_GRILLE(220×21 真实10孔格栅灯)`、`RV_CHANDELIER(550×550 双环8射线花灯)`、`RV_LED_WALL(立面洗墙3射线)`、`RV_SENSOR(115×115)`、`RV_PANEL(172×172 圆角三键面板)`、`RV_CURTAIN_OPEN(753×76 圆弧褶皱+箭头单轨开合帘)`、`RV_CURTAIN_DOUBLE(753×165 双轨布+纱开合帘)`、`RV_CURTAIN_ROLLER(396×61 细密圆弧卷帘单元)`、`RV_AP`、`RV_CAM`、`RV_COVER_LOGO`、`RV_LEGEND_BAR`（`Arial Unicode MS` 满宽带边框）。
+| 图号 | 图纸名称 | 底图处理 | 左侧图例 / 注释 | 核心出图规则 |
+| :--- | :--- | :--- | :--- | :--- |
+| **P000** | 封面 | 无底图（双细线 A3 框） | 无 | 右上彩色 `SCX_KNX_LOGO`；居中 `SCX_RIGVON_LOGO` + `睿光 全宅智能` + 实心粗黑条 + 项目名；中下 `制图/审核/日期`；右下 `联系电话` |
+| **P001** | **KNX模块排布图** | 3 排 DIN 导轨箱体立面 `SCX_CABINET_3ROW`（真实物理毫米制，统一放大 `21.0839x`） | 无 | 按真实 DIN 模数（`1P=18mm`）横向紧贴排布漏保、24V 电源、KNX 电源、DALI 网关、HomeKit 网关、窗帘控制盒、12 路开闭执行器，每个模块正下方居中标红字名称（`h=118`，`Arial Unicode MS`，杜绝 Mac `_TEL_DIM/HZTXT` 丢字） |
+| **P002** | **KNX设备系统图** | 无底图（原理框图） | 无 | 左上 `强电箱` → `1*4平方` → `照明单片漏保` → `总开` → 分别接向 `空调检修口 K`、`调光控制`、`开闭控制`、下排 KNX 模块、`开关面板/传感器`、`窗帘电机+24V变压器`；清晰区分红火/蓝零/黑控制/红黑 KNX/绿黄辅电 |
+| **P003** | **KNX设备布线图** | **纯灰阶淡化**平面家具底图 + 土建外尺寸 | 10 项全量纵向图例（智能机箱、空调检修口、KNX面板、窗帘电机、红外发射器、烟感、人在、Dali线、KNX线、两芯护套线） | 严格**横平竖直正交直角 `LWPOLYLINE`（定宽 `20`）**：深蓝长虚线（DALI）直连 `智能机箱 → 各空调检修口 K`；翠绿虚线（KNX `EIB`）手拉手串全部面板与传感器；黑/青实线接红外与窗帘电机 |
+| **P004** | **照明电源布线图** | **纯灰阶淡化**平面家具底图 + 土建外尺寸 | `空调检修口` + 橙色实线 `照明电源零火线2*2.5` | 专画 `强电箱 → 各区空调检修口 K` 及独立 220V 照明主干线 |
+| **P005** | **灯具布线图** | **纯灰阶淡化**天花吊顶底图（含风口 `snj`） | `空调检修口` + 橙线 `2*1.5` + 蓝虚线 `Dali2*0.75带屏蔽` | 从各区 `空调检修口 K` 出发，橙+蓝平行正交双线手拉手串联该区筒射灯（`SCX_DOWNLIGHT_CROSS`） |
+| **P006** | **吊顶灯带布线图** | **纯灰阶淡化**天花吊顶底图 | `空调检修口` + 青线 `灯带回路线2*0.75` | 红虚线 `LED_LINE` 标灯槽、橙色网格+红字标 `发光灯板`、黄色壁灯接口 `SCX_WALL_LIGHT_STRIP`、青色正交 `2*0.75` 回路线集中汇聚至对应 `空调检修口 K` |
+| **P007** | **木作灯带布线图** | **纯灰阶淡化**天花/固定柜体底图 | 左下：`注：木作灯带预留220V照明电源` | 在全屋衣柜、书柜、台盆、踢脚线等木作位用红虚线 `LED_LINE` 标出灯带及局部红字说明 |
+| **P008** | **灯具定位图** | 保留精装彩色天花底图 + 全部 `RC-DIM-1` 定位尺寸 | 无 | 展示全部 `SCX_DOWNLIGHT_CROSS` 定位点与毫米级距墙/居中标注 |
+| **P009** | **插座布置图** | **纯灰阶淡化**平面家具底图 + 全部家电/房间文字 | 无 | 排布全部红色插座点位（`SCX_SOCKET_STD` / `SCX_SOCKET_ALT`）及离地高度标注（`0.3`/`0.4`/`0.5`/`1.2`/`1.5`/`1.8`）与 `转100v` 特殊电压标注 |
 
-3. **工程级布点、去重标注与差异化多系统布线**
-   - **颜色与字体铁律**：图框文字（页码、图名、侧栏线材说明）、封面大字与黑粗横线、施工规范正文与 3 条实心黑粗分隔线、建筑主墙体一律 **`color=7`（白底黑字高对比度打印）**，封面、施工规范与图例统一用 `Arial Unicode MS`（避免 `STHeitiSC-Light` 过细发灰）；外框尺寸线 `DIMCLRD/DIMCLRE=252` 浅灰、**`DIMCLRT=7` 纯黑锐字**；`LED灯` 线型必须 **`ltscale=10.0`**。
-   - **顶部图例条 `RV_LEGEND_BAR`**：仅放于 **`P002–P007`** 左上角内框 `(315227.7 + ox, 339490.4)`；**封面、`P001`、`P008 射灯光束角`、`P009 KNX 系统图`、`P010 施工规范` 严禁放图例条**。
-   - **平面精准吸附与 1:1 真实窗帘排布**：
-     - KNX 面板必须优先按**建筑平面结构墙体（`plan_segs`）**吸附并旋转朝向（限幅 `220mm`，同墙床头双面板竖直对齐，绝不错吸吊顶灯槽线）；
-     - **开合帘（严禁横向拉伸变形）**：严格在真实窗帘盒净空内的**左右两端**各放一簇 `scale=0.80`（602mm）原版圆弧褶皱+箭头块（左正放指向右、右镜像 `sx=-0.80` 指向左；主卧双轨用 `RV_CURTAIN_DOUBLE`，阳台单轨用 `RV_CURTAIN_OPEN`）；
-     - **卷帘（严禁拉稀锯齿）**：按窗宽以原版 `RV_CURTAIN_ROLLER(395.7mm)` 等密平铺拼接（`unit_sx ∈ [0.85, 1.15]`），保证所有窗洞波纹密度 1:1 一致；
-     - 220V 与 EIB 接线一律接至窗帘**电机端部**（绝不接轨道正中）。
-   - **各专业页核心工程规则**：
-     - `P002 灯具布置图（优化）`：含射灯、10 孔格栅灯、双环花灯、高/中/低/木作/立面灯带（`ltscale=10`）、1:1 原版开合帘/卷帘与精确居中空白柜格的 `木作灯带预留零火线` 标注（零压黑线）。
-     - `P003 灯具尺寸图`：对称灯位去重不重标、按全部 `>=120mm` 梁/墙/灯槽线段避撞，狭窄缝隙启用 `DIMTMOVE=2` 精确错位坐标 `(11)`，确保 **0 压墙碰撞**，采用原生 `_.DIMLINEAR`（`睿光标注`、`DIMTXT=115`）。
-     - `P004 220V 零火线`：多回路平行独立主干（粗蓝双框 `智能电箱`）+ 开口 `E` 字梳（绝不闭合）+ 餐吊灯由顶横干线居中单根直垂下引（无多余横线）+ 电动窗帘电机端 220V 供电 + 木作灯带驱动柜边收口（绝不穿红字）。
-     - `P005 DALI 规划图`：按 BOM 中 DALI 模块数量分严格东/西双总线拓扑（与 P004 明确区分），仅接入 DALI 调光灯具与驱动（不含普通非 DALI 餐吊灯与窗帘）。
-     - `P006 灯带连线图`：使用原生 `entmake SPLINE` 平滑二阶贝塞尔样条曲线，**施工铁律：全部灯带三芯回路必须精准收口于就近的真实 `75mm` 射灯孔（或餐吊灯孔）中心**（客厅左灯带就近入阳台左射灯孔，杜绝跨房长弧），确保封板后可通过射灯开孔检修 24V 驱动器；玄关 `所有三芯线进智能电箱` 居中过道空白处。
-     - `P007 开关连线规划图`：贴墙手拉手正交绿色 EIB 总线串联贴墙圆角面板、传感器与窗帘**电机端部**回电箱。
-     - `P008 射灯光束角`：按空间照度规则标注 `L1(15°)/L2(24°)/L3(36°)/L4(8°)`（玄关端景小射灯用 `L4`）及右下角图例，标签自动四向避墙、避邻灯与避邻字。
-     - `P009 KNX 系统图`：含精确齐平蓝/绿外框（确保出线 0mm 齐平不穿框），模块文案按本案 BOM 同步。
-     - `P010 施工规范` & `封面`：纯黑 `Arial Unicode MS` 正文 + 实心黑粗分隔线 + `RV_COVER_LOGO`。
+## 24 个 1:1 归心标准图块（平面与图例 100% 同源复用，禁止手绘近似替代）
 
-4. **全套单次批量出图与「全页 + 400 DPI 图块 1:1 特写」双重视觉质检**
-   - 验证 `ZOOM _E` 包围盒正常（无 `5.7e7` 漂移），保存工作 DWG 并拷贝为中文交付文件名；通过 `save_and_export_batch()` 在**单次 `run_lisp` 调用内**导出全部 `ISO A3` PDF（含封面）。
-   - 用 `pymupdf` 渲染**双重对照图**逐一核验：① **400 DPI 图块级 1:1 特写**（核查顶部图例 4 列、开合帘双端圆弧褶皱+箭头、卷帘密波纹、圆角面板、10 孔格栅灯、立面灯带、花灯、封面字标与人工原版造型 100% 一致）；② **220 DPI 全页对照**（确认颜色对比、外框纯黑 57 标注、家具完整、P003 0 压墙、P006 100% 落射灯孔、零文字压线与系统图蓝绿框齐平），全部过关后交付。
+- **图框与品牌**：`SCX_FRAME_A3`（左下归零）、`SCX_KNX_LOGO`、`SCX_RIGVON_LOGO`
+- **智能设备符号（中心 `(0,0)`）**：`SCX_SMART_BOX`（已正置 `智能机柜`）、`SCX_POWER_BOX`（品红强电箱）、`SCX_AC_HATCH`（红框 `K` 空调检修口）、`SCX_KNX_PANEL`（青蓝 4 键面板）、`SCX_CURTAIN_MOTOR`（粉紫开合帘电机）、`SCX_IR_EMITTER`（GVS 红外发射器）、`SCX_SMOKE_SENSOR`（红芯烟雾报警器）、`SCX_PRESENCE_SENSOR`（蓝灰双环人在传感器）
+- **1:1 真实 DIN 电箱与模块**：`SCX_CABINET_3ROW`（`565×692mm` 3 排导轨箱）、`SCX_MOD_2P_VIGI`（72×90）、`SCX_MOD_AUX_24V`（75×90）、`SCX_MOD_KNX_PSU`（72×90）、`SCX_MOD_DALI_2CH`（72×90）、`SCX_MOD_HOMEKIT`（70×90）、`SCX_MOD_WAREMA`（70×90）、`SCX_MOD_ACTUATOR_12`（216×90）、`SCX_MOD_BREAKER_MAIN`
+- **灯具与插座**：`SCX_DOWNLIGHT_CROSS`、`SCX_WALL_LIGHT_STRIP`（亮黄）、`SCX_SOCKET_STD`（5.26×7.62 红插座）、`SCX_SOCKET_ALT`（`E` 插座）
 
-## Mac 版 AutoCAD 2026 防错守则
+## Mac 版 AutoCAD 2026 防错铁律
 
-1. **变量初始化**：每次会话必须设 `CECOLOR="BYLAYER"`、`CELTYPE="BYLAYER"`、`LTSCALE=1.0`、`OSMODE=0`、`SECURELOAD=0`。
-2. **DXF 子类组码顺序铁律**：`LWPOLYLINE` 的 `(43 . const_width)` 必须写在 `(100 . "AcDbPolyline")` 之后，否则 AutoCAD 静默忽略线宽；`INSERT` 严禁附带 `(48 . ltscale)`，且所有实体的 `62`/`48` 必须插在 `(8 . layer)` 紧后（`AcDbEntity` 子类内），否则 `entmake` 静默失败丢失实体。
-3. **原生 `SPLINE` 用 `entmake`**：用度数为 2、3 控制点、6 节点 `[0,0,0,1,1,1]` 的 `entmake SPLINE` 零提示极速生成真样条曲线。
-4. **防息屏与窗口置顶**：`RigvonCadSession` 自动拉起 `caffeinate -d -i -w <pid>` 防止长脚本中途 Mac 息屏；`server.py` 发送按键前自动 `AXRaise` 置顶并切换 `ABC` 英文输入法。
-5. **单次批量 `_.-PLOT` + 英文临时名 `_.QSAVE`**：严禁中文路径直接 `SAVEAS`，也严禁连续独立 `run_lisp` 调 `_.-PLOT`。
-6. **长 `MTEXT` 与 `GB18030`**：超过 240 字符的 `MTEXT` 自动拆 `3` 组码 + 末尾 `1` 组码；`.lsp` 按 `GB18030` 写入。
+1. **系统变量初始化**：沈晨笑标准版必须设定 `LTSCALE = 10.0`、`CELTSCALE = 0.3`、`INSUNITS = 4`、`OSMODE = 0`、`CMDECHO = 0`；**严禁**设置 `BACKGROUNDPLOT` 或 `FILEDIA`（Mac AutoCAD 2026 拒绝这两项系统变量并报错）。
+2. **输入法与弹窗防卡死**：`autocad-mac-mcp/server.py` 发送按键前已自动切 `TISCopyCurrentASCIICapableKeyboardInputSource`（防止豆包中文输入法吞掉首字符 `(` 误触发 `LOAD` 弹窗），并对 `-1719` 辅助功能权限错误与「文件已恢复」弹窗做了快速处理；若出现右侧宽屏黑边遮挡，执行 AutoCAD 菜单「窗口 → 重置选项板」即可恢复。
+3. **块插入一律用 `entmake INSERT`**：严禁用命令行 `_.-INSERT` 插入块或外部 DWG（Mac 版统一比例块提示数不同且外部路径易卡死）；同类底图直接同库 `_.-BLOCK` 打包，再用 `entmake INSERT` 瞬时零弹窗放置，且 **绝对禁止给 `INSERT` 附带 `48` 组码**。
+4. **`LWPOLYLINE` 定宽顺序**：`(cons 43 20.0)` 必须严格放在 `(100 . "AcDbPolyline") (90 . N) (70 . flag)` 之后，否则线宽静默失效。
+5. **单次批量出图与双重视觉验收**：所有 `_.-PLOT`（`DWG To PDF.pc3`、`ISO A3 (420.00 x 297.00 MM)`、`acad.ctb`）必须在**单次 `run_lisp`** 内串行发完；交付前必须用 `pymupdf` 渲染 **10 页全页并排对照图 + 400 DPI 关键图块/模块/插座特写**，人工目视确认零错位、零压字、零丢线后方可交付。

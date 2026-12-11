@@ -1,0 +1,501 @@
+"""Reusable Rigvon 沈晨笑标准版 (Shen Chenxiao Edition v2.0) CAD Drawing Engine.
+
+Provides high-level, clean, zero-offset APIs built on top of:
+  - templates/rigvon_scx_standard.dwg (24 1:1 centered SCX_* blocks + authentic complex linetypes)
+  - scripts/cad_engine.py (RigvonCadSession)
+
+Designed for BOTH:
+  1. 1:1 exact replication of 《锦江府KNX智能施工图》
+  2. All future Rigvon IntelliCasa smart home construction drawing projects.
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Iterable
+
+from cad_engine import RigvonCadSession, _lsp_str
+
+ROOT = Path(__file__).resolve().parent.parent
+SCX_TEMPLATE = ROOT / "templates" / "rigvon_scx_standard.dwg"
+SCX_BLOCKS_JSON = ROOT / "templates" / "scx_native_blocks.json"
+
+SHEET_W = 27181.9
+SHEET_H = 19221.5
+SHEET_PITCH_X = 32000.0  # Clean horizontal spacing between sheets starting at X=0
+
+
+def load_scx_blocks_meta() -> dict[str, dict]:
+    if SCX_BLOCKS_JSON.exists():
+        return json.loads(SCX_BLOCKS_JSON.read_text(encoding="utf-8")).get("blocks", {})
+    return {}
+
+
+class ScxDrawingBuilder:
+    """High-level drawing builder for Rigvon 沈晨笑标准版 on a RigvonCadSession."""
+
+    def __init__(self, session: RigvonCadSession) -> None:
+        self.sess = session
+        self.meta = load_scx_blocks_meta()
+
+    # ------------------------------------------------------------------
+    # Low-level primitives with exact AutoCAD DXF subclass ordering
+    # ------------------------------------------------------------------
+    def add_line(
+        self,
+        layer: str,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        color: int | None = None,
+        ltype: str | None = None,
+        ltscale: float | None = None,
+        truecolor: int | None = None,
+        lineweight: int | None = None,
+    ) -> None:
+        parts = ['\'(0 . "LINE")', '\'(100 . "AcDbEntity")', f'(cons 8 {_lsp_str(layer)})']
+        if ltype:
+            parts.append(f'(cons 6 {_lsp_str(ltype)})')
+        if color is not None:
+            parts.append(f'(cons 62 {int(color)})')
+        if truecolor is not None and truecolor >= 0:
+            parts.append(f'(cons 420 {int(truecolor)})')
+        if ltscale is not None:
+            parts.append(f'(cons 48 {float(ltscale):.4f})')
+        if lineweight is not None:
+            parts.append(f'(cons 370 {int(lineweight)})')
+        parts.extend([
+            '\'(100 . "AcDbLine")',
+            f'(list 10 {x1:.3f} {y1:.3f} 0.0)',
+            f'(list 11 {x2:.3f} {y2:.3f} 0.0)',
+        ])
+        self.sess._forms.append(f'(entmake (list {" ".join(parts)}))')
+
+    def add_lwpoly(
+        self,
+        layer: str,
+        pts: list[tuple[float, float]],
+        closed: bool = False,
+        color: int | None = None,
+        ltype: str | None = None,
+        ltscale: float | None = None,
+        const_width: float = 0.0,
+        truecolor: int | None = None,
+        bulges: list[float] | None = None,
+    ) -> None:
+        if len(pts) < 2:
+            return
+        parts = ['\'(0 . "LWPOLYLINE")', '\'(100 . "AcDbEntity")', f'(cons 8 {_lsp_str(layer)})']
+        if ltype:
+            parts.append(f'(cons 6 {_lsp_str(ltype)})')
+        if color is not None:
+            parts.append(f'(cons 62 {int(color)})')
+        if truecolor is not None and truecolor >= 0:
+            parts.append(f'(cons 420 {int(truecolor)})')
+        if ltscale is not None:
+            parts.append(f'(cons 48 {float(ltscale):.4f})')
+        # CRITICAL DXF RULE: (cons 43 const_width) MUST follow (100 . "AcDbPolyline") (90 . N) (70 . flag)!
+        parts.extend([
+            '\'(100 . "AcDbPolyline")',
+            f'(cons 90 {len(pts)})',
+            f'(cons 70 {1 if closed else 0})',
+        ])
+        if const_width > 0:
+            parts.append(f'(cons 43 {float(const_width):.3f})')
+        for idx, (x, y) in enumerate(pts):
+            parts.append(f'(list 10 {x:.3f} {y:.3f})')
+            if bulges and idx < len(bulges) and abs(bulges[idx]) > 1e-6:
+                parts.append(f'(cons 42 {bulges[idx]:.6f})')
+        self.sess._forms.append(f'(entmake (list {" ".join(parts)}))')
+
+    def add_circle(
+        self,
+        layer: str,
+        cx: float,
+        cy: float,
+        r: float,
+        color: int | None = None,
+        ltype: str | None = None,
+        ltscale: float | None = None,
+    ) -> None:
+        parts = ['\'(0 . "CIRCLE")', '\'(100 . "AcDbEntity")', f'(cons 8 {_lsp_str(layer)})']
+        if ltype:
+            parts.append(f'(cons 6 {_lsp_str(ltype)})')
+        if color is not None:
+            parts.append(f'(cons 62 {int(color)})')
+        if ltscale is not None:
+            parts.append(f'(cons 48 {float(ltscale):.4f})')
+        parts.extend([
+            '\'(100 . "AcDbCircle")',
+            f'(list 10 {cx:.3f} {cy:.3f} 0.0)',
+            f'(cons 40 {r:.3f})',
+        ])
+        self.sess._forms.append(f'(entmake (list {" ".join(parts)}))')
+
+    def add_arc(
+        self,
+        layer: str,
+        cx: float,
+        cy: float,
+        r: float,
+        a1: float,
+        a2: float,
+        color: int | None = None,
+    ) -> None:
+        parts = ['\'(0 . "ARC")', '\'(100 . "AcDbEntity")', f'(cons 8 {_lsp_str(layer)})']
+        if color is not None:
+            parts.append(f'(cons 62 {int(color)})')
+        parts.extend([
+            '\'(100 . "AcDbCircle")',
+            f'(list 10 {cx:.3f} {cy:.3f} 0.0)',
+            f'(cons 40 {r:.3f})',
+            '\'(100 . "AcDbArc")',
+            f'(cons 50 {a1:.6f})',
+            f'(cons 51 {a2:.6f})',
+        ])
+        self.sess._forms.append(f'(entmake (list {" ".join(parts)}))')
+
+    def add_solid_rect(
+        self,
+        layer: str,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        color: int = 7,
+    ) -> None:
+        """Draw a filled rectangle using a crisp AcDbTrace SOLID (never fails on Mac)."""
+        parts = [
+            '\'(0 . "SOLID")',
+            '\'(100 . "AcDbEntity")',
+            f'(cons 8 {_lsp_str(layer)})',
+            f'(cons 62 {int(color)})',
+            '\'(100 . "AcDbTrace")',
+            f'(list 10 {x1:.3f} {y1:.3f} 0.0)',
+            f'(list 11 {x2:.3f} {y1:.3f} 0.0)',
+            f'(list 12 {x1:.3f} {y2:.3f} 0.0)',
+            f'(list 13 {x2:.3f} {y2:.3f} 0.0)',
+        ]
+        self.sess._forms.append(f'(entmake (list {" ".join(parts)}))')
+
+    def add_mtext(
+        self,
+        layer: str,
+        x: float,
+        y: float,
+        text: str,
+        height: float = 180.0,
+        width: float = 0.0,
+        attach: int = 1,
+        color: int = 7,
+        font: str = "Arial Unicode MS",
+        bold: bool = False,
+        style: str = "Standard",
+        rot: float = 0.0,
+        raw_mtext: bool = False,
+    ) -> None:
+        if raw_mtext:
+            body = text
+        else:
+            b = 1 if bold else 0
+            body = f"{{\\f{font}|b{b}|i0|c134|p0;{text}}}"
+        parts = [
+            '\'(0 . "MTEXT")',
+            '\'(100 . "AcDbEntity")',
+            f'(cons 8 {_lsp_str(layer)})',
+            f'(cons 62 {int(color)})',
+            '\'(100 . "AcDbMText")',
+            f'(list 10 {x:.3f} {y:.3f} 0.0)',
+            f'(cons 40 {float(height):.3f})',
+            f'(cons 41 {float(width):.3f})',
+            f'(cons 71 {int(attach)})',
+            '\'(72 . 5)',
+            f'(cons 7 {_lsp_str(style)})',
+            f'(cons 1 {_lsp_str(body)})',
+            f'(cons 50 {float(rot):.6f})',
+        ]
+        self.sess._forms.append(f'(entmake (list {" ".join(parts)}))')
+
+    def add_text(
+        self,
+        layer: str,
+        x: float,
+        y: float,
+        text: str,
+        height: float = 140.0,
+        color: int = 7,
+        style: str = "Standard",
+        rot: float = 0.0,
+        halign: int = 0,
+        valign: int = 0,
+        width_factor: float = 0.85,
+    ) -> None:
+        parts = [
+            '\'(0 . "TEXT")',
+            '\'(100 . "AcDbEntity")',
+            f'(cons 8 {_lsp_str(layer)})',
+            f'(cons 62 {int(color)})',
+            '\'(100 . "AcDbText")',
+            f'(list 10 {x:.3f} {y:.3f} 0.0)',
+            f'(cons 40 {float(height):.3f})',
+            f'(cons 1 {_lsp_str(text)})',
+            f'(cons 50 {float(rot):.6f})',
+            f'(cons 41 {float(width_factor):.3f})',
+            f'(cons 7 {_lsp_str(style)})',
+            f'(cons 72 {int(halign)})',
+            f'(list 11 {x:.3f} {y:.3f} 0.0)',
+            '\'(100 . "AcDbText")',
+            f'(cons 73 {int(valign)})',
+        ]
+        self.sess._forms.append(f'(entmake (list {" ".join(parts)}))')
+
+    def place_block(
+        self,
+        block_name: str,
+        x: float,
+        y: float,
+        sx: float = 1.0,
+        sy: float | None = None,
+        rot: float = 0.0,
+        layer: str = "SCX-设备-智能点位",
+        color: int | None = None,
+    ) -> None:
+        """Insert a normalized (0,0)-centered SCX_* block with strict DXF subclass order (NEVER appends ltscale!)."""
+        if sy is None:
+            sy = sx
+        sz = abs(sx)
+        parts = [
+            '\'(0 . "INSERT")',
+            '\'(100 . "AcDbEntity")',
+            f'(cons 8 {_lsp_str(layer)})',
+        ]
+        if color is not None:
+            parts.append(f'(cons 62 {int(color)})')
+        parts.extend([
+            '\'(100 . "AcDbBlockReference")',
+            f'(cons 2 {_lsp_str(block_name)})',
+            f'(list 10 {x:.3f} {y:.3f} 0.0)',
+            f'(cons 41 {sx:.6f})',
+            f'(cons 42 {sy:.6f})',
+            f'(cons 43 {sz:.6f})',
+            f'(cons 50 {rot:.6f})',
+        ])
+        self.sess._forms.append(f'(entmake (list {" ".join(parts)}))')
+
+    # ------------------------------------------------------------------
+    # High-level SCX Standard Sheet Builders
+    # ------------------------------------------------------------------
+    def draw_cover_sheet(
+        self,
+        ox: float,
+        oy: float,
+        project_name: str,
+        designer: str = "沈晨笑",
+        reviewer: str = "徐月华",
+        draw_date: str = "2026.10.23",
+        phone: str = "沈15858237221",
+        brand_title: str = "睿光 全宅智能",
+    ) -> None:
+        """Draw the authentic 沈晨笑版 Cover sheet (P000) in clean local A3 coordinates."""
+        w, h = 27131.65, 19185.95
+        # Outer thin border (color 250) + inner border (color 8, inset 170)
+        self.add_lwpoly("SCX-图框", [(ox, oy), (ox + w, oy), (ox + w, oy + h), (ox, oy + h)], closed=True, color=250)
+        m = 170.3
+        self.add_lwpoly(
+            "SCX-图框",
+            [(ox + m, oy + m), (ox + w - m, oy + m), (ox + w - m, oy + h - m), (ox + m, oy + h - m)],
+            closed=True,
+            color=8,
+        )
+        # Top-right official KNX Logo
+        self.place_block("SCX_KNX_LOGO", ox + 23050.0, oy + 15750.0, sx=0.95, layer="SCX-图框")
+        # Center-left RIGVON vector logo + "睿光 全宅智能"
+        self.place_block("SCX_RIGVON_LOGO", ox + 9080.0, oy + 14030.0, sx=1.076, layer="SCX-图框", color=7)
+        self.add_mtext(
+            "SCX-图例与文字",
+            ox + 11520.0,
+            oy + 14520.0,
+            brand_title,
+            height=806.85,
+            width=12000.0,
+            attach=1,
+            color=7,
+            font="Arial Unicode MS",
+            bold=True,
+        )
+        # Solid thick black horizontal divider bar (exact original bbox: x=6563..21182, y=12862..12955)
+        self.add_solid_rect("SCX-图框", ox + 6563.4, oy + 12861.7, ox + 21182.5, oy + 12955.0, color=7)
+        # Project name centered under bar
+        self.add_mtext(
+            "SCX-图例与文字",
+            ox + 13870.0,
+            oy + 12220.0,
+            project_name,
+            height=537.9,
+            width=14000.0,
+            attach=2,
+            color=7,
+            font="Arial Unicode MS",
+        )
+        # Designer / Reviewer / Date block
+        meta_txt = f"制  图：{designer}\\P审  核：{reviewer}\\P日  期：{draw_date}"
+        self.add_mtext(
+            "SCX-图例与文字",
+            ox + 11925.0,
+            oy + 6280.0,
+            meta_txt,
+            height=268.3,
+            width=5500.0,
+            attach=1,
+            color=7,
+            font="Arial Unicode MS",
+            bold=True,
+        )
+        # Bottom-right contact phone
+        self.add_mtext(
+            "SCX-图例与文字",
+            ox + 21292.0,
+            oy + 2425.0,
+            f"联系电话：{phone}",
+            height=268.3,
+            width=5500.0,
+            attach=1,
+            color=7,
+            font="Arial Unicode MS",
+        )
+
+    def draw_sheet_frame(
+        self,
+        ox: float,
+        oy: float,
+        project_name: str,
+        sheet_title: str,
+        sheet_no: str,
+        draw_date: str = "2026-10-23",
+        designer: str = "沈晨笑",
+        reviewer: str = "徐月华",
+    ) -> None:
+        """Insert SCX_FRAME_A3 at (ox, oy) and fill dynamic right-titleblock fields cleanly."""
+        self.place_block("SCX_FRAME_A3", ox, oy, sx=1.0, layer="SCX-图框")
+        # Exact right-titleblock cell coordinates relative to SCX_FRAME_A3 bottom-left (0,0):
+        # Right column runs from x ≈ 23740 to x ≈ 26990 (center ≈ 25365).
+        # Project Name value (below "项 目 名 称 ：" at y=14122)
+        self.add_mtext(
+            "SCX-图例与文字",
+            ox + 25365.0,
+            oy + 13680.0,
+            project_name,
+            height=179.0,
+            width=3000.0,
+            attach=5,
+            color=7,
+            bold=True,
+        )
+        # Sheet Title value (below "图 纸 名 称 ：" at y=12664)
+        self.add_mtext(
+            "SCX-图例与文字",
+            ox + 25365.0,
+            oy + 12210.0,
+            sheet_title,
+            height=179.0,
+            width=3000.0,
+            attach=5,
+            color=7,
+            bold=True,
+        )
+        # Designer & Reviewer (matching original rows at y ≈ 7427 and y ≈ 6242)
+        self.add_mtext(
+            "SCX-图例与文字",
+            ox + 23900.0,
+            oy + 7480.0,
+            f"设计师：{designer}",
+            height=175.0,
+            width=2900.0,
+            attach=4,
+            color=7,
+        )
+        self.add_mtext(
+            "SCX-图例与文字",
+            ox + 23900.0,
+            oy + 6300.0,
+            f"审  核：{reviewer}",
+            height=175.0,
+            width=2900.0,
+            attach=4,
+            color=7,
+        )
+        # Sheet No (next to "图纸编号：" at y ≈ 3140)
+        self.add_mtext(
+            "SCX-图例与文字",
+            ox + 25220.0,
+            oy + 3240.0,
+            sheet_no,
+            height=150.0,
+            width=1400.0,
+            attach=4,
+            color=7,
+        )
+        # Draw Date (next to "制图日期：" at y ≈ 2250)
+        self.add_mtext(
+            "SCX-图例与文字",
+            ox + 25180.0,
+            oy + 2340.0,
+            draw_date,
+            height=145.0,
+            width=1500.0,
+            attach=4,
+            color=7,
+        )
+
+    def draw_left_legend(
+        self,
+        ox: float,
+        oy: float,
+        items: list[dict],
+        icon_cx: float = 1710.0,
+        text_x: float = 2475.0,
+        text_h: float = 255.0,
+    ) -> None:
+        """Render Shen Chenxiao style clean left-side vertical legend items.
+
+        Each item dict:
+          - {"kind": "block", "block": "SCX_...", "scale": 1.866, "rot": 0.0, "y": 13310.0, "label": "空调检修口", "color": None}
+          - {"kind": "wire", "layer": "SCX-布线-...", "color": 100, "ltype": "EIB", "ltscale": 0.2, "width": 20.0, "y": 2790.0, "label": "KNX通讯线2*2*0.8"}
+        """
+        for it in items:
+            ly = oy + float(it["y"])
+            if it["kind"] == "block":
+                self.place_block(
+                    it["block"],
+                    ox + float(it.get("icon_cx", icon_cx)),
+                    ly,
+                    sx=float(it.get("scale", 1.0)),
+                    sy=float(it.get("scale_y", it.get("scale", 1.0))),
+                    rot=float(it.get("rot", 0.0)),
+                    layer=it.get("layer", "SCX-图例与文字"),
+                    color=it.get("color"),
+                )
+            elif it["kind"] == "wire":
+                x_start = ox + float(it.get("line_x1", 986.0))
+                x_end = ox + float(it.get("line_x2", 2320.0))
+                self.add_lwpoly(
+                    it.get("layer", "SCX-图例与文字"),
+                    [(x_start, ly), (x_end, ly)],
+                    color=it.get("color"),
+                    ltype=it.get("ltype"),
+                    ltscale=it.get("ltscale"),
+                    const_width=float(it.get("width", 20.0)),
+                )
+            self.add_mtext(
+                "SCX-图例与文字",
+                ox + float(it.get("text_x", text_x)),
+                ly + text_h * 0.55,
+                it["label"],
+                height=float(it.get("text_h", text_h)),
+                width=4500.0,
+                attach=1,
+                color=7,
+                font="Arial Unicode MS",
+            )

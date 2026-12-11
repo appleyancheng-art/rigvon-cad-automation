@@ -46,17 +46,17 @@ class RigvonCadSession:
         draw_date: str = "",
         zoom_window: tuple[float, float, float, float] = (275000.0, 314000.0, 680000.0, 342000.0),
     ) -> str:
-        """Copy clean master template to unique ASCII work file, clear modelspace, and set title metadata."""
+        """Copy clean master template to work file (closing any open stale tab first!), clear modelspace, and set title metadata."""
         try:
-            cur_name = server.run_lisp('(getvar "DWGNAME")', timeout=10).strip('"')
+            open_list = server.autocad_drawings()
+            if self.work_dwg.name in open_list:
+                server.autocad_switch_drawing(self.work_dwg.name)
+                server.autocad_file("close")
+                dlg = server.autocad_dialog()
+                if "保存" in dlg:
+                    server.autocad_dialog("不保存")
         except Exception:
-            cur_name = ""
-        if cur_name == self.work_dwg.name:
-            # Always close stale working DWG so fresh template blocks (rigvon_standard.dwg) & base blocks are ALWAYS loaded cleanly!
-            server.autocad_file("close")
-            dlg = server.autocad_dialog()
-            if "保存" in dlg:
-                server.autocad_dialog("不保存")
+            pass
         self.work_dwg.unlink(missing_ok=True)
         shutil.copy2(template, self.work_dwg)
         target_res = server.autocad_target(str(self.work_dwg))
@@ -345,13 +345,14 @@ class RigvonCadSession:
     def add_dim_linear_batch(
         self,
         layer: str,
-        dims: list[tuple[str, tuple[float, float], tuple[float, float], tuple[float, float]]],
+        dims: list[tuple],
         dimstyle: str = "睿光标注",
         dimtxt: float = 115.0,
         dimasz: float = 48.0,
         dimcol: int = 220,
     ) -> int:
-        """Create real, native, visible AutoCAD DIMENSION entities via _.DIMLINEAR with OSMODE=0."""
+        """Create real, native, visible AutoCAD DIMENSION entities via _.DIMLINEAR with OSMODE=0.
+        Supports optional 5th item tpt=(tx, ty) for DIMTMOVE=2 collision-free text placement."""
         if not dims:
             return 0
         cmds = [
@@ -374,13 +375,22 @@ class RigvonCadSession:
             '(setvar "DIMTAD" 1)',
             '(setvar "DIMTIH" 0)',
             '(setvar "DIMTOH" 0)',
+            '(setvar "DIMTMOVE" 2)',
             '(setq _dim_ss (ssadd))',
         ]
-        for kind, p1, p2, lpt in dims:
+        for item in dims:
+            kind, p1, p2, lpt = item[0], item[1], item[2], item[3]
+            tpt = item[4] if len(item) >= 5 else None
             orient = "_H" if kind == "H" else "_V"
             cmds.append(
                 f'(command "_.DIMLINEAR" (list {p1[0]} {p1[1]} 0.0) (list {p2[0]} {p2[1]} 0.0) "{orient}" (list {lpt[0]} {lpt[1]} 0.0))'
             )
+            if tpt is not None:
+                cmds.append(
+                    f'(setq _le (entlast) _led (entget _le)) '
+                    f'(if _led (entmod (subst (cons 11 (list {tpt[0]} {tpt[1]} 0.0)) (assoc 11 _led) '
+                    f'(subst (cons 70 (logior (cdr (assoc 70 _led)) 128)) (assoc 70 _led) _led))))'
+                )
             cmds.append('(if (entlast) (ssadd (entlast) _dim_ss))')
         cmds.append('(setvar "CLAYER" "0")')
         cmds.append('(sslength _dim_ss)')

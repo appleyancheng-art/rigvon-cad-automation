@@ -7,6 +7,7 @@ Uses zero-defect templates/rigvon_standard.dwg (0 legacy 5.7e7 blocks) + modular
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -90,14 +91,15 @@ def _draw_lights(cad: RigvonCadSession, plan: eng.ExtractedPlan, cx: float, cy: 
     for rx, ry in plan.spots_55:
         cad.add_insert("RIGVON-灯具-射灯（1）", "RV_SPOT_55", (cx + rx, cy + ry), color=256)
     for rx, ry, _w, _h in plan.grilles:
-        cad.add_insert("RIGVON-灯具-格栅灯（1）", "RV_GRILLE", (cx + rx, cy + ry), color=256)
+        # Native RV_GRILLE is horizontal 220x21mm -> rotate 90deg for vertical Living Room ceiling grilles!
+        cad.add_insert("RIGVON-灯具-格栅灯（1）", "RV_GRILLE", (cx + rx, cy + ry), rotation=math.pi / 2.0, color=256)
     if include_chandelier:
         for rx, ry in plan.chandeliers:
             cad.add_insert("RIGVON-灯具-花灯（30）", "RV_CHANDELIER", (cx + rx, cy + ry), color=256)
 
 
 def _draw_leds(cad: RigvonCadSession, plan: eng.ExtractedPlan, cx: float, cy: float) -> None:
-    """Draw all LED strips with exact human ltscale=10.0 on LED灯 linetype + 立面灯带 RV_LED_WALL blocks."""
+    """Draw all LED strips with exact human ltscale=10.0 on LED灯 linetype + authentic RV_LED_WALL blocks."""
     groups = [
         ("RIGVON-灯具-灯带-高位（10）", plan.leds_high),
         ("RIGVON-灯具-灯带-中位（210）", plan.leds_mid),
@@ -111,14 +113,36 @@ def _draw_leds(cad: RigvonCadSession, plan: eng.ExtractedPlan, cx: float, cy: fl
             else:
                 cad.add_polyline(lay, [(cx + x0, cy + y0), (cx + x1, cy + y1)], closed=False, color=256, ltscale=10.0)
     for rx, ry in plan.leds_wall:
-        cad.add_insert("RIGVON-灯具-灯带-立面（220）", "RV_LED_WALL", (cx + rx, cy + ry), color=256)
+        cad.add_insert("RIGVON-灯具-灯带-立面（220）", "RV_LED_WALL", (cx + rx, cy + ry), scale=4.5, color=256)
 
 
 def _draw_curtains(cad: RigvonCadSession, plan: eng.ExtractedPlan, cx: float, cy: float) -> None:
+    """Draw 1:1 authentic Rigvon company curtains matching human '智能遮阳':
+    - Open curtains (single RV_CURTAIN_OPEN or double RV_CURTAIN_DOUBLE): TWO gathered ARC-pleat + arrow bunches
+      at scale=0.80 (602mm wide each) at the LEFT end (pointing right) & RIGHT end (mirrored pointing left) — NEVER stretched!
+    - Roller blinds (RV_CURTAIN_ROLLER, native 395.7mm): tiled side-by-side across window span — ZERO distortion!"""
     for c in plan.curtains:
-        blk = "RV_CURTAIN_OPEN_UNIT" if c.kind == "open" else "RV_CURTAIN_ROLLER_UNIT"
-        lay = "RIGVON-KNX-开合帘（1）" if c.kind == "open" else "RIGVON-KNX-卷帘（1）"
-        cad.add_insert(lay, blk, (cx + c.cx, cy + c.cy), sx=round(c.width_mm / 1000.0, 4), sy=1.0, rotation=c.rotation, color=256)
+        if c.kind == "open":
+            blk = "RV_CURTAIN_DOUBLE" if c.is_double else "RV_CURTAIN_OPEN"
+            lay = "RIGVON-KNX-开合帘（1）"
+            sc = 0.80
+            half_bunch = 752.7 * sc / 2.0  # 301.1mm
+            x_left = cx + c.cx - c.width_mm / 2.0 + half_bunch
+            x_right = cx + c.cx + c.width_mm / 2.0 - half_bunch
+            # Left gathered curtain bunch (pleats on left, arrow pointing RIGHT toward center!)
+            cad.add_insert(lay, blk, (round(x_left, 1), cy + c.cy), sx=sc, sy=sc, rotation=0.0, color=256)
+            # Right gathered curtain bunch (mirrored sx=-sc: pleats on right, arrow pointing LEFT toward center!)
+            cad.add_insert(lay, blk, (round(x_right, 1), cy + c.cy), sx=-sc, sy=sc, rotation=0.0, color=256)
+        else:
+            lay = "RIGVON-KNX-卷帘（1）"
+            native_w = 395.7
+            n_tiles = max(1, round(c.width_mm / native_w))
+            tile_w = c.width_mm / n_tiles
+            tile_sx = round(tile_w / native_w, 4)
+            x0 = cx + c.cx - c.width_mm / 2.0
+            for k in range(n_tiles):
+                tx = round(x0 + (k + 0.5) * tile_w, 1)
+                cad.add_insert(lay, "RV_CURTAIN_ROLLER", (tx, cy + c.cy), sx=tile_sx, sy=1.0, rotation=c.rotation, color=256)
 
 
 def _draw_wood_driver_notes(cad: RigvonCadSession, plan: eng.ExtractedPlan, cx: float, cy: float) -> None:
@@ -127,8 +151,8 @@ def _draw_wood_driver_notes(cad: RigvonCadSession, plan: eng.ExtractedPlan, cx: 
             "RIGVON-注释-文字标注（1）",
             (cx + rx, cy + ry),
             f"{{\\fArial Unicode MS|b0|i0|c134|p0;{txt}}}",
-            height=78.0,
-            width=580.0,
+            height=64.0,
+            width=520.0,
             style="黑体",
             attachment=5,
             color=1,
@@ -344,10 +368,16 @@ def main() -> None:
     n_sp = cad.flush_splines()
     print(f"   Created {n_sp} native SPLINE entities on P006.")
 
-    print("7. Creating deduplicated native DIMLINEAR spotlight dimensions on P003...")
+    print("7. Creating deduplicated ZERO-collision native DIMLINEAR spotlight dimensions on P003...")
     p3_abs_dims = [
-        (kind, (p3_cx + p1[0], DRAW_CY_WITH_LEGEND + p1[1]), (p3_cx + p2[0], DRAW_CY_WITH_LEGEND + p2[1]), (p3_cx + lpt[0], DRAW_CY_WITH_LEGEND + lpt[1]))
-        for kind, p1, p2, lpt in light_dims
+        (
+            kind,
+            (p3_cx + p1[0], DRAW_CY_WITH_LEGEND + p1[1]),
+            (p3_cx + p2[0], DRAW_CY_WITH_LEGEND + p2[1]),
+            (p3_cx + lpt[0], DRAW_CY_WITH_LEGEND + lpt[1]),
+            (p3_cx + tpt[0], DRAW_CY_WITH_LEGEND + tpt[1]) if tpt is not None else None,
+        )
+        for kind, p1, p2, lpt, tpt in light_dims
     ]
     n_dims = cad.add_dim_linear_batch("RIGVON-标注-灯具标注（220）", p3_abs_dims, dimstyle="睿光标注", dimtxt=115.0, dimasz=48.0, dimcol=220)
     print(f"   Created {n_dims} native DIMENSION entities on P003.")

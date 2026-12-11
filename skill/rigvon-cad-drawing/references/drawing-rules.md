@@ -21,8 +21,8 @@
 | | `RIGVON-图框-睿光智能（250）` | 250（文字设 `col=7`） | Continuous | 页码、图纸名称、侧栏线材说明 |
 | 底图 | `RIGVON-底图-平面+顶面（250）` | 主墙 `7` / 虚线 `250` | Continuous / DASHED (`ltsc=2.0`) | 模块化共享底图块 `<PROJ>_PLAN_BASE` / `<PROJ>_CEIL_BASE` |
 | 灯具 | `RIGVON-灯具-射灯（1）` | 1（红） | Continuous | `RV_SPOT_55(r=22)`、`RV_SPOT_75(r=30)` |
-| | `RIGVON-灯具-格栅灯（1）` | 1（红） | Continuous | `RV_GRILLE(36×280)` |
-| | `RIGVON-灯具-花灯（30）` | 30（橙） | Continuous | `RV_CHANDELIER`（餐厅主灯/吊灯） |
+| | `RIGVON-灯具-格栅灯（1）` | 1（红） | Continuous | `RV_GRILLE`（1:1 原版 220×21mm 10 孔格栅灯，竖摆旋 `90°`） |
+| | `RIGVON-灯具-花灯（30）` | 30（橙） | Continuous | `RV_CHANDELIER`（1:1 原版 550×550mm 双环 8 射线餐吊灯） |
 | | `RIGVON-灯具-灯带-高位（10）` | 10（红） | `LED灯` (`ltsc=10.0`) | 顶面/吊顶高位灯带 |
 | | `RIGVON-灯具-灯带-中位（210）` | 210（洋红） | `LED灯` (`ltsc=10.0`) | 中位照明灯带 |
 | | `RIGVON-灯具-灯带-低位（80）` | 80（绿） | `LED灯` (`ltsc=10.0`) | 低位照明灯带 |
@@ -34,9 +34,9 @@
 | | `RIGVON-布线-四芯EIB总线（70）` | 70（绿） | Continuous | 贴墙手拉手正交 KNX/EIB 总线（窗帘接电机端部） |
 | | `RIGVON-布线-六类网线（20）` | 20（橙） | Continuous | 选配：网络 AP / 监控 / 485 |
 | | `RIGVON-布线-两芯音响线（50）` | 170（蓝青） | Continuous | 选配：背景音乐/语音音箱 |
-| 设备 | `RIGVON-KNX-智能面板（1）` | 1（红） | Continuous | `RV_PANEL(172×172)`，自动贴墙吸附旋转 |
-| | `RIGVON-KNX-传感器（90）` | 90（绿） | Continuous | `RV_SENSOR(r=40)` |
-| | `RIGVON-KNX-开合帘（1）` / `卷帘（1）` | 1（红） | Continuous | `RV_CURTAIN_OPEN_UNIT` / `ROLLER_UNIT`，按窗盒满宽伸缩 |
+| 设备 | `RIGVON-KNX-智能面板（1）` | 1（红） | Continuous | `RV_PANEL`（1:1 原版 172×172 圆角三键面板），按平面墙自动吸附旋转 |
+| | `RIGVON-KNX-传感器（90）` | 90（绿） | Continuous | `RV_SENSOR`（1:1 原版 115×115 传感器） |
+| | `RIGVON-KNX-开合帘（1）` / `卷帘（1）` | 1（红） | Continuous | `RV_CURTAIN_OPEN`/`RV_CURTAIN_DOUBLE`（左右两端 `0.8x` 对开圆弧褶皱+箭头，严禁拉伸）；`RV_CURTAIN_ROLLER`（`395.7mm` 等密平铺，严禁拉稀） |
 | | `RIGVON-设备-智能电箱（170）` | 5（蓝） | Continuous | 平面右下角蓝色双框 `智能\P电箱` 及系统图蓝框 |
 | 标注/注释 | `RIGVON-标注-灯具标注（220）` | 220（品红） | Continuous | 原生 `DIMLINEAR`（`睿光标注`，去重避墙，`DIMTXT=115`） |
 | | `RIGVON-标注-外框标注（250）` | 线 `252` / 字 `7` | Continuous | 共享块 `<PROJ>_OUTER_DIMS`（`DIMTXT=142.86`，`DIMCLRT=7` 纯黑） |

@@ -51,12 +51,15 @@ class RigvonCadSession:
             cur_name = server.run_lisp('(getvar "DWGNAME")', timeout=10).strip('"')
         except Exception:
             cur_name = ""
-        if cur_name != self.work_dwg.name:
-            self.work_dwg.unlink(missing_ok=True)
-            shutil.copy2(template, self.work_dwg)
-            target_res = server.autocad_target(str(self.work_dwg))
-        else:
-            target_res = f"ready: {cur_name}"
+        if cur_name == self.work_dwg.name:
+            # Always close stale working DWG so fresh template blocks (rigvon_standard.dwg) & base blocks are ALWAYS loaded cleanly!
+            server.autocad_file("close")
+            dlg = server.autocad_dialog()
+            if "保存" in dlg:
+                server.autocad_dialog("不保存")
+        self.work_dwg.unlink(missing_ok=True)
+        shutil.copy2(template, self.work_dwg)
+        target_res = server.autocad_target(str(self.work_dwg))
 
         x1, y1, x2, y2 = zoom_window
         adir = str(Path.home() / ".acmcp").replace("\\", "/")
@@ -159,7 +162,7 @@ class RigvonCadSession:
             '(setvar "DIMASZ" 35.71)',
             '(setvar "DIMCLRD" 252)',
             '(setvar "DIMCLRE" 252)',
-            '(setvar "DIMCLRT" 0)',
+            '(setvar "DIMCLRT" 7)',
             '(setvar "DIMDEC" 0)',
             '(setvar "DIMSCALE" 1.0)',
             '(setvar "DIMTMOVE" 2)',
@@ -224,14 +227,11 @@ class RigvonCadSession:
     ) -> None:
         vs = " ".join(f"(cons 10 (list {x} {y}))" for x, y in points)
         c_flag = 1 if closed else 0
-        extra = ""
-        if ltscale is not None:
-            extra += f" (cons 48 {ltscale})"
-        if const_width is not None:
-            extra += f" (cons 43 {const_width})"
+        ent_extra = f" (cons 48 {ltscale})" if ltscale is not None else ""
+        pl_extra = f" (cons 43 {const_width})" if const_width is not None else ""
         self._forms.append(
             f'(entmake (list (cons 0 "LWPOLYLINE") (cons 100 "AcDbEntity") (cons 8 {_lsp_str(layer)}) '
-            f'(cons 62 {color}){extra} (cons 100 "AcDbPolyline") (cons 90 {len(points)}) (cons 70 {c_flag}) {vs}))'
+            f'(cons 62 {color}){ent_extra} (cons 100 "AcDbPolyline") (cons 90 {len(points)}) (cons 70 {c_flag}){pl_extra} {vs}))'
         )
 
     def add_solid_bar(

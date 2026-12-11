@@ -123,19 +123,29 @@ def _draw_curtains(cad: RigvonCadSession, plan: eng.ExtractedPlan, cx: float, cy
 
 def _draw_wood_driver_notes(cad: RigvonCadSession, plan: eng.ExtractedPlan, cx: float, cy: float) -> None:
     for rx, ry, txt in plan.wood_driver_notes:
-        cad.add_mtext("RIGVON-注释-文字标注（1）", (cx + rx, cy + ry), txt, height=115.0, width=750.0, style="黑体", attachment=5, color=1)
+        cad.add_mtext(
+            "RIGVON-注释-文字标注（1）",
+            (cx + rx, cy + ry),
+            f"{{\\fArial Unicode MS|b0|i0|c134|p0;{txt}}}",
+            height=78.0,
+            width=580.0,
+            style="黑体",
+            attachment=5,
+            color=1,
+        )
 
 
 def main() -> None:
-    print("1. Parsing clean v4 ceiling geometry & extracting Proposal PDF vectors...")
+    print("1. Parsing clean v4 plan & ceiling geometry & extracting Proposal PDF vectors...")
+    plan_segs = eng.parse_cad_segments(PLAN_LSP, ORIG_PLAN_CX, ORIG_PLAN_CY)
     ceil_segs = eng.parse_cad_segments(CEIL_LSP, ORIG_CEIL_CX, ORIG_CEIL_CY)
-    plan = eng.extract_longxiwan_proposal(PROPOSAL_PDF, ceil_segs)
+    plan = eng.extract_longxiwan_proposal(PROPOSAL_PDF, ceil_segs, plan_segs=plan_segs)
     light_dims = eng.compute_light_dimensions(plan, ceil_segs)
     routes_220v = eng.route_220v_multi_circuit(plan, cab_pt=CAB_REL)
     routes_dali = eng.route_dali_dual_bus(plan, cab_pt=CAB_REL)
     led_splines, led_notes = eng.route_led_local_splines(plan)
     routes_eib = eng.route_eib_wall_hugging(plan, cab_pt=CAB_REL)
-    beam_labels = eng.compute_beam_angles(plan)
+    beam_labels = eng.compute_beam_angles(plan, ceil_segs)
     outer_dims = json.loads(OUTER_DIMS_JSON.read_text(encoding="utf-8"))
 
     print(
@@ -185,15 +195,15 @@ def main() -> None:
     """
     print("4. Placed P009 KNX System Diagram (flush blue/green frames):", server.run_lisp(sys_lisp, timeout=120))
 
-    # --- Cover Page (idx = -1, ox = -DX): Exact pure black typography + thick black bar + RIGVON emblem ---
+    # --- Cover Page (idx = -1, ox = -DX): Exact pure black Arial Unicode MS typography + thick solid black bar + RIGVON emblem ---
     cov_ox = -DX
     cov_cx = 331685.9 + cov_ox  # True center of Cover outer border [315018.4..348353.4]
     cad.add_rect("0", 315018.4 + cov_ox, 316127.2, 33335.0, 23572.5, color=7)
     cad.add_rect("0", 315227.7 + cov_ox, 316336.5, 32916.4, 23153.9, color=7)
-    cad.add_mtext("0", (cov_cx, 333700.0), "珑玺湾11-2-803", height=1120.0, width=20000.0, style="黑体", attachment=5, color=7)
-    cad.add_solid_bar("0", cov_cx - 8200.0, 331850.0, cov_cx + 8200.0, thickness=120.0, color=7)
-    cad.add_mtext("0", (cov_cx, 330150.0), "智能系统施工图", height=740.0, width=16000.0, style="黑体", attachment=5, color=7)
-    cad.add_mtext("0", (cov_cx - 1900.0, 323300.0), "制  图：吴嘉茵\\P审  核：徐月华\\P日  期：2026.12.11", height=340.0, width=6000.0, style="黑体", attachment=1, color=7)
+    cad.add_mtext("0", (cov_cx, 333700.0), "{\\fArial Unicode MS|b0|i0|c134|p0;珑玺湾11-2-803}", height=1120.0, width=20000.0, style="黑体", attachment=5, color=7)
+    cad.add_solid_bar("0", cov_cx - 8200.0, 331850.0, cov_cx + 8200.0, thickness=140.0, color=7)
+    cad.add_mtext("0", (cov_cx, 330150.0), "{\\fArial Unicode MS|b0|i0|c134|p0;智能系统施工图}", height=740.0, width=16000.0, style="黑体", attachment=5, color=7)
+    cad.add_mtext("0", (cov_cx - 1900.0, 323300.0), "{\\fArial Unicode MS|b0|i0|c134|p0;制  图：吴嘉茵\\P审  核：徐月华\\P日  期：2026.12.11}", height=340.0, width=6000.0, style="黑体", attachment=1, color=7)
     cad.add_insert("0", "RV_COVER_LOGO", (cov_cx, 319950.0), color=7)
 
     # --- Standard Frames, Full-Width Bordered RV_LEGEND_BAR (P002-P007 ONLY), and CRISP BLACK Sidebar Titles ---
@@ -232,17 +242,18 @@ def main() -> None:
     p3_cx = DRAW_CX + 2 * DX
     _draw_lights(cad, plan, p3_cx, DRAW_CY_WITH_LEGEND, include_chandelier=True)
 
-    # --- P004 (idx=3): 灯具布局规划图 (4-Circuit 220V + wood-LED driver feeds) ---
+    # --- P004 (idx=3): 灯具布局规划图 (4-Circuit 220V + curtain motor power + wood-LED driver feeds) ---
     p4_cx = DRAW_CX + 3 * DX
     _draw_lights(cad, plan, p4_cx, DRAW_CY_WITH_LEGEND, include_chandelier=True)
+    _draw_curtains(cad, plan, p4_cx, DRAW_CY_WITH_LEGEND)
     _draw_wood_driver_notes(cad, plan, p4_cx, DRAW_CY_WITH_LEGEND)
     _draw_cabinet(cad, p4_cx, DRAW_CY_WITH_LEGEND)
     for pl in routes_220v:
         cad.add_polyline("RIGVON-布线-零火线220V（5）", [(p4_cx + x, DRAW_CY_WITH_LEGEND + y) for x, y in pl], color=256)
 
-    # --- P005 (idx=4): 灯具dali规划图 (Strict 2-Bus East/West DALI + wood-LED driver feeds) ---
+    # --- P005 (idx=4): 灯具dali规划图 (Strict 2-Bus East/West DALI + wood-LED driver feeds, excl. non-DALI chandelier) ---
     p5_cx = DRAW_CX + 4 * DX
-    _draw_lights(cad, plan, p5_cx, DRAW_CY_WITH_LEGEND, include_chandelier=True)
+    _draw_lights(cad, plan, p5_cx, DRAW_CY_WITH_LEGEND, include_chandelier=False)
     _draw_wood_driver_notes(cad, plan, p5_cx, DRAW_CY_WITH_LEGEND)
     _draw_cabinet(cad, p5_cx, DRAW_CY_WITH_LEGEND)
     for pl in routes_dali:
@@ -276,15 +287,18 @@ def main() -> None:
     beam_legend = "L1        15度光束角\\P\\PL2        24度光束角\\P\\PL3        36度光束角\\P\\PL4        8度光束角"
     cad.add_mtext("RIGVON-注释-文字标注（1）", (p8_cx + 4650.0, DRAW_CY_FULL - 2300.0), beam_legend, height=220.0, width=3600.0, style="黑体", attachment=1, color=1)
 
-    # --- P010 (idx=9): 施工规范 (CRISP PURE BLACK text + 3 SOLID BLACK thick divider bars, exact match to human P012!) ---
+    # --- P010 (idx=9): 施工规范 (CRISP PURE BLACK Arial Unicode MS + 3 SOLID BLACK thick divider bars, exact match to human P012!) ---
     p10_ox = 9 * DX
     sx_h = 318200.0 + p10_ox
     sx_b = 318520.0 + p10_ox
     bar_x2 = 341200.0 + p10_ox
+    f_h = "{\\fArial Unicode MS|b1|i0|c134|p0;"
+    f_b = "{\\fArial Unicode MS|b0|i0|c134|p0;"
 
-    cad.add_mtext("0", (sx_h, 337150.0), "睿光智能 水电施工规范", height=520.0, width=16000.0, style="黑体", color=7)
-    cad.add_solid_bar("0", sx_h - 350.0, 336380.0, bar_x2, thickness=110.0, color=7)
+    cad.add_mtext("0", (sx_h, 337150.0), f"{f_h}睿光智能 水电施工规范}}", height=520.0, width=16000.0, style="黑体", color=7)
+    cad.add_solid_bar("0", sx_h - 350.0, 336380.0, bar_x2, thickness=125.0, color=7)
     water_elec = (
+        f"{f_b}"
         "1、开关底盒：选用86型底盒，底盒深度应大于等于50mm。\\P"
         "2、底盒颜色区分：开关底盒（红色）、网线底盒（蓝色）。\\P"
         "3、底盒内不允许参杂其他线材或并线。\\P"
@@ -297,26 +311,28 @@ def main() -> None:
         "      两芯音箱线（金银色）。\\P"
         "5、灯带电源线，建议采用国标铜芯电缆线RVV 3*0.75平方护套线。\\P"
         "6、DALI信号线，建议采用国标铜芯屏蔽线RVVP 2*0.75平方护套线。\\P"
-        "7、布线穿管，须避让射灯位置，以免顶到射灯无法安装。"
+        "7、布线穿管，须避让射灯位置，以免顶到射灯无法安装。}"
     )
     cad.add_mtext("0", (sx_b, 335950.0), water_elec, height=345.0, width=22400.0, style="黑体", color=7)
 
-    cad.add_mtext("0", (sx_h, 326650.0), "睿光智能  木工施工规范", height=520.0, width=16000.0, style="黑体", color=7)
-    cad.add_solid_bar("0", sx_h - 350.0, 325880.0, bar_x2, thickness=110.0, color=7)
+    cad.add_mtext("0", (sx_h, 326650.0), f"{f_h}睿光智能  木工施工规范}}", height=520.0, width=16000.0, style="黑体", color=7)
+    cad.add_solid_bar("0", sx_h - 350.0, 325880.0, bar_x2, thickness=125.0, color=7)
     carpentry = (
+        f"{f_b}"
         "1、开关底盒木饰面开孔尺寸：70*70mm，两个开关之间间隔16mm；\\P"
         "2、预埋磁吸轨道预留尺寸宽度35mm，深度50mm以上（封板前通知我们安装）；\\P"
         "3、预埋线型灯预留尺寸宽度20mm（封板后通知我们安装）；\\P"
-        "4、窗帘电源线、灯带回路线须留有松动的余地，方便后期把多余的灯线塞回去；"
+        "4、窗帘电源线、灯带回路线须留有松动的余地，方便后期把多余的灯线塞回去；}"
     )
     cad.add_mtext("0", (sx_b, 325450.0), carpentry, height=345.0, width=22400.0, style="黑体", color=7)
 
-    cad.add_mtext("0", (sx_h, 321450.0), "睿光智能  油漆施工规范", height=520.0, width=16000.0, style="黑体", color=7)
-    cad.add_solid_bar("0", sx_h - 350.0, 320680.0, bar_x2, thickness=110.0, color=7)
+    cad.add_mtext("0", (sx_h, 321450.0), f"{f_h}睿光智能  油漆施工规范}}", height=520.0, width=16000.0, style="黑体", color=7)
+    cad.add_solid_bar("0", sx_h - 350.0, 320680.0, bar_x2, thickness=125.0, color=7)
     painting = (
+        f"{f_b}"
         "1、开关周围油漆做干净平整，多余的腻子及时清理；\\P"
         "2、射灯孔周围油漆做干净平整，多余的腻子及时清理；\\P"
-        "3、回光灯槽内侧油漆刷白，避免后期灯光把石膏板颜色反射出来；"
+        "3、回光灯槽内侧油漆刷白，避免后期灯光把石膏板颜色反射出来；}"
     )
     cad.add_mtext("0", (sx_b, 320250.0), painting, height=345.0, width=22400.0, style="黑体", color=7)
 

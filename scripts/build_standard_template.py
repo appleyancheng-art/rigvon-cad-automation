@@ -46,14 +46,11 @@ def _ln(x1: float, y1: float, x2: float, y2: float, lay: str = "0", col: int = 0
 
 def _pl(pts: list[tuple[float, float]], closed: bool = False, lay: str = "0", col: int = 0, cw: float | None = None, ltsc: float | None = None) -> str:
     vs = " ".join(f"(cons 10 (list {x} {y}))" for x, y in pts)
-    extra = ""
-    if cw is not None:
-        extra += f" (cons 43 {cw})"
-    if ltsc is not None:
-        extra += f" (cons 48 {ltsc})"
+    ent_extra = f" (cons 48 {ltsc})" if ltsc is not None else ""
+    pl_extra = f" (cons 43 {cw})" if cw is not None else ""
     return (
-        f'(entmake (list (cons 0 "LWPOLYLINE") (cons 100 "AcDbEntity") (cons 8 "{lay}") (cons 62 {col}){extra} '
-        f'(cons 100 "AcDbPolyline") (cons 90 {len(pts)}) (cons 70 {1 if closed else 0}) {vs}))'
+        f'(entmake (list (cons 0 "LWPOLYLINE") (cons 100 "AcDbEntity") (cons 8 "{lay}") (cons 62 {col}){ent_extra} '
+        f'(cons 100 "AcDbPolyline") (cons 90 {len(pts)}) (cons 70 {1 if closed else 0}){pl_extra} {vs}))'
     )
 
 
@@ -120,10 +117,11 @@ def build_standard_blocks_lisp() -> str:
         _circ(10.0),
     ])
 
-    # 6. RV_SENSOR (exact human r=40/46 + crosshairs +-58)
+    # 6. RV_SENSOR (crisp green presence sensor dot + outer ring + subtle crosshairs)
     b_sensor = _blk("RV_SENSOR", [
-        _circ(40.0), _circ(46.0),
-        _ln(-58.0, 0.0, 58.0, 0.0), _ln(0.0, -58.0, 0.0, 58.0),
+        _circ(38.0), _circ(46.0),
+        _pl([(-22.0, 0.0), (22.0, 0.0)], lay="0", col=0, cw=36.0),
+        _ln(-56.0, 0.0, 56.0, 0.0), _ln(0.0, -56.0, 0.0, 56.0),
     ])
 
     # 7. RV_PANEL (exact human 172x172 智能面板 switch icon, inner frame + button rows)
@@ -164,27 +162,29 @@ def build_standard_blocks_lisp() -> str:
         _pl(roll_pts, closed=False),
     ])
 
-    # 10. RV_AP (blue circle AP icon for legend & optional network sheets)
+    # 10. RV_AP (bold rich blue ring AP icon matching human legend)
+    ap_ring = [(round(125.0 * math.cos(k * math.pi / 12.0), 1), round(125.0 * math.sin(k * math.pi / 12.0), 1)) for k in range(24)]
     b_ap = _blk("RV_AP", [
-        _circ(135.0, lay="RIGVON-设备-网络覆盖（170）", col=5),
-        _circ(105.0, lay="RIGVON-设备-网络覆盖（170）", col=5),
-        _mt(0.0, 0.0, "AP", h=85.0, w=260.0, lay="RIGVON-设备-网络覆盖（170）", col=5, att=5),
+        _pl(ap_ring, closed=True, lay="RIGVON-设备-网络覆盖（170）", col=5, cw=42.0),
+        _circ(75.0, lay="RIGVON-设备-网络覆盖（170）", col=5),
+        _mt(0.0, 0.0, "{\\fArial Unicode MS|b1|i0|c134|p0;AP}", h=85.0, w=260.0, lay="RIGVON-设备-网络覆盖（170）", col=5, att=5),
     ])
 
-    # 11. RV_CAM (camera dome icon for legend)
+    # 11. RV_CAM (bold dark camera dome icon matching human legend)
+    cam_ring = [(round(100.0 * math.cos(k * math.pi / 12.0), 1), round(100.0 * math.sin(k * math.pi / 12.0), 1)) for k in range(24)]
     b_cam = _blk("RV_CAM", [
-        _circ(110.0, lay="0", col=0),
-        _circ(55.0, lay="0", col=0),
-        _pl([(-130.0, 55.0), (130.0, 55.0), (110.0, 125.0), (-110.0, 125.0)], closed=True, lay="0", col=0),
+        _pl(cam_ring, closed=True, lay="0", col=0, cw=32.0),
+        _circ(42.0, lay="0", col=0),
+        _pl([(-130.0, 62.0), (130.0, 62.0), (112.0, 128.0), (-112.0, 128.0)], closed=True, lay="0", col=0, cw=24.0),
     ])
 
-    # 12. RV_COVER_LOGO: Crisp black "========  R I G V O N  ========" centered at (0,0)
+    # 12. RV_COVER_LOGO: Crisp bold black "========  R I G V O N  ========" centered at (0,0)
     b_cov_logo = _blk("RV_COVER_LOGO", [
-        _mt(0.0, 0.0, "R I G V O N", h=440.0, w=4200.0, lay="0", col=0, att=5),
-        _pl([(-6800.0, 25.0), (-2300.0, 25.0)], lay="0", col=0, cw=28.0),
-        _pl([(-6800.0, -25.0), (-2300.0, -25.0)], lay="0", col=0, cw=28.0),
-        _pl([(2300.0, 25.0), (6800.0, 25.0)], lay="0", col=0, cw=28.0),
-        _pl([(2300.0, -25.0), (6800.0, -25.0)], lay="0", col=0, cw=28.0),
+        _mt(0.0, 0.0, "{\\fArial Unicode MS|b1|i0|c134|p0;R I G V O N}", h=440.0, w=4500.0, lay="0", col=0, att=5),
+        _pl([(-6800.0, 32.0), (-2400.0, 32.0)], lay="0", col=0, cw=32.0),
+        _pl([(-6800.0, -32.0), (-2400.0, -32.0)], lay="0", col=0, cw=32.0),
+        _pl([(2400.0, 32.0), (6800.0, 32.0)], lay="0", col=0, cw=32.0),
+        _pl([(2400.0, -32.0), (6800.0, -32.0)], lay="0", col=0, cw=32.0),
     ])
 
     # 13. RV_LEGEND_BAR: Exact full-width top legend bar anchored at (0,0) = top-left inside frame corner!
@@ -250,10 +250,10 @@ def build_standard_blocks_lisp() -> str:
     leg.append(_ins("RV_AP", 16100.0, ys5[2], lay="RIGVON-设备-网络覆盖（170）", col=5, sx=1.0, sy=1.0))
     leg.append(_mt(17000.0, ys5[2], "吸顶AP", h=205.0, w=3200.0))
 
-    leg.append(_ins("RV_CURTAIN_OPEN_UNIT", 16100.0, ys5[3], lay="RIGVON-KNX-开合帘（1）", col=256, sx=0.75, sy=1.0))
+    leg.append(_ins("RV_CURTAIN_OPEN_UNIT", 16100.0, ys5[3], lay="RIGVON-KNX-开合帘（1）", col=256, sx=0.95, sy=1.0))
     leg.append(_mt(17000.0, ys5[3], "智能开合帘", h=205.0, w=3200.0))
 
-    leg.append(_ins("RV_CURTAIN_ROLLER_UNIT", 16100.0, ys5[4], lay="RIGVON-KNX-卷帘（1）", col=256, sx=0.75, sy=1.0))
+    leg.append(_ins("RV_CURTAIN_ROLLER_UNIT", 16100.0, ys5[4], lay="RIGVON-KNX-卷帘（1）", col=256, sx=0.95, sy=1.0))
     leg.append(_mt(17000.0, ys5[4], "智能卷帘", h=205.0, w=3200.0))
 
     # Column 4: Cables (line x=21550..23150, text x=23450)

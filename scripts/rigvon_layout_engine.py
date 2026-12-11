@@ -34,6 +34,14 @@ class FittedCurtain:
     width_mm: float
     rotation: float = 0.0
 
+    def motor_end(self, prefer_x: float | None = None) -> tuple[float, float]:
+        """Return the real curtain motor endpoint (left or right end of track, never dead center)."""
+        left = (round(self.cx - self.width_mm / 2.0 + 75.0, 1), self.cy)
+        right = (round(self.cx + self.width_mm / 2.0 - 75.0, 1), self.cy)
+        if prefer_x is None:
+            return left
+        return left if abs(left[0] - prefer_x) <= abs(right[0] - prefer_x) else right
+
 
 @dataclass
 class ExtractedPlan:
@@ -56,6 +64,7 @@ class ExtractedPlan:
     curtains: list[FittedCurtain] = field(default_factory=list)
     room_labels: list[tuple[str, float, float]] = field(default_factory=list)
     wood_driver_notes: list[tuple[float, float, str]] = field(default_factory=list)
+    wood_driver_taps: list[tuple[float, float]] = field(default_factory=list)
 
 
 def _find_dim_anchors(page: fitz.Page, expected_w_range=(850, 1000), expected_h_range=(700, 820)) -> tuple[float, float, float, float]:
@@ -121,122 +130,161 @@ def _room_id(rx: float, ry: float) -> str:
 
 def _snap_panels_to_walls(
     raw_panels: list[tuple[float, float]],
-    cad_segs: list[tuple[float, float, float, float]],
+    plan_segs: list[tuple[float, float, float, float]],
+    ceil_segs: list[tuple[float, float, float, float]],
 ) -> list[SnappedPanel]:
-    """Project each PDF panel icon cleanly flush against the nearest real CAD interior wall segment."""
-    h_walls = [(y1, min(x1, x2), max(x1, x2)) for x1, y1, x2, y2 in cad_segs if abs(y1 - y2) < 6.0 and abs(x2 - x1) >= 260]
-    v_walls = [(x1, min(y1, y2), max(y1, y2)) for x1, y1, x2, y2 in cad_segs if abs(x1 - x2) < 6.0 and abs(y2 - y1) >= 260]
+    """Project each PDF panel icon cleanly flush against its nearest real architectural structural wall
+    (using plan walls first so panels NEVER mis-snap onto dropped ceiling coves or jump across rooms!)."""
+    p_h = [(y1, min(x1, x2), max(x1, x2)) for x1, y1, x2, y2 in plan_segs if abs(y1 - y2) < 6.0 and abs(x2 - x1) >= 420]
+    p_v = [(x1, min(y1, y2), max(y1, y2)) for x1, y1, x2, y2 in plan_segs if abs(x1 - x2) < 6.0 and abs(y2 - y1) >= 420]
+    c_h = [(y1, min(x1, x2), max(x1, x2)) for x1, y1, x2, y2 in ceil_segs if abs(y1 - y2) < 6.0 and abs(x2 - x1) >= 420]
+    c_v = [(x1, min(y1, y2), max(y1, y2)) for x1, y1, x2, y2 in ceil_segs if abs(x1 - x2) < 6.0 and abs(y2 - y1) >= 420]
 
     snapped: list[SnappedPanel] = []
     half_p = 88.0  # Half of 172mm panel block so edge sits flush against wall surface
 
+    # Detect vertical bedroom-headboard wall alignment (same-X pairs on bedroom left walls stay strictly vertical!)
     for px, py in raw_panels:
         room = _room_id(px, py)
-        best_dist = 420.0
-        best_pos = (px, py, 0.0)
+        # Prefer vertical walls for bedside panels on Master Bed / North Bed / South Bed headboard walls!
+        prefer_vert = (
+            (room == "master_bed" and px < -6400)
+            or (room == "north_bed" and px < -4850)
+            or (room == "south_bed" and 4200 < px < 4850)
+        )
 
-        # Check vertical walls (wall line at x=wx spanning [wy1, wy2])
-        for wx, wy1, wy2 in v_walls:
-            if wy1 - 120 <= py <= wy2 + 120:
-                d = abs(px - wx)
-                if d < best_dist:
-                    # Keep panel on the same side of the wall as the PDF icon (just flush!)
-                    side = 1.0 if px >= wx else -1.0
-                    ny = max(wy1 + 90, min(wy2 - 90, py))
-                    rot = 0.0 if side > 0 else math.pi
-                    best_dist = d
-                    best_pos = (round(wx + side * half_p, 1), round(ny, 1), rot)
+        def _search(h_walls, v_walls, max_d: float, vert_only: bool = False):
+            best = None
+            for wx, wy1, wy2 in v_walls:
+                if wy1 - 120 <= py <= wy2 + 120:
+                    d = abs(px - wx)
+                    if d < max_d and (best is None or d < best[0]):
+                        side = 1.0 if px >= wx else -1.0
+                        ny = max(wy1 + 90, min(wy2 - 90, py))
+                        rot = 0.0 if side > 0 else math.pi
+                        best = (d, round(wx + side * half_p, 1), round(ny, 1), rot)
+            if not vert_only:
+                for wy, wx1, wx2 in h_walls:
+                    if wx1 - 120 <= px <= wx2 + 120:
+                        d = abs(py - wy)
+                        if d < max_d and (best is None or d < best[0]):
+                            side = 1.0 if py >= wy else -1.0
+                            nx = max(wx1 + 90, min(wx2 - 90, px))
+                            rot = math.pi / 2.0 if side > 0 else 3.0 * math.pi / 2.0
+                            best = (d, round(nx, 1), round(wy + side * half_p, 1), rot)
+            return best
 
-        # Check horizontal walls (wall line at y=wy spanning [wx1, wx2])
-        for wy, wx1, wx2 in h_walls:
-            if wx1 - 120 <= px <= wx2 + 120:
-                d = abs(py - wy)
-                if d < best_dist:
-                    side = 1.0 if py >= wy else -1.0
-                    nx = max(wx1 + 90, min(wx2 - 90, px))
-                    rot = math.pi / 2.0 if side > 0 else 3.0 * math.pi / 2.0
-                    best_dist = d
-                    best_pos = (round(nx, 1), round(wy + side * half_p, 1), rot)
+        hit = None
+        if prefer_vert:
+            # First look for a clean vertical wall in ceil_segs (inner headboard wall) or plan_segs within 320mm
+            hit = _search([], c_v, 310.0, vert_only=True) or _search([], p_v, 410.0, vert_only=True)
+        if hit is None:
+            # Normal rooms: prefer structural plan walls strictly within 220mm (never jump across a room!)
+            hit = _search(p_h, p_v, 220.0) or _search(c_h, c_v, 220.0)
+        if hit is not None:
+            _, sx, sy, rot = hit
+            snapped.append(SnappedPanel(x=sx, y=sy, rotation=rot, room=room))
+        else:
+            snapped.append(SnappedPanel(x=round(px, 1), y=round(py, 1), rotation=0.0, room=room))
 
-        snapped.append(SnappedPanel(x=best_pos[0], y=best_pos[1], rotation=best_pos[2], room=room))
+    # Align twin bedside panels on the same vertical bedroom wall to identical crisp X
+    for grp_cond in (
+        lambda p: p.room == "master_bed" and p.x < -6400,
+        lambda p: p.room == "south_bed" and 4200 < p.x < 4850,
+    ):
+        grp = [p for p in snapped if grp_cond(p)]
+        if len(grp) >= 2:
+            # Align to innermost face (largest x on left bedroom wall)
+            aligned_x = max(p.x for p in grp)
+            for p in grp:
+                p.x = aligned_x
+                p.rotation = 0.0
+
     return snapped
 
 
 def _fit_curtains_to_pelmets(
     raw_open: list[tuple[float, float]],
     raw_roller: list[tuple[float, float]],
-    cad_segs: list[tuple[float, float, float, float]],
+    ceil_segs: list[tuple[float, float, float, float]],
 ) -> list[FittedCurtain]:
-    """Fit every curtain symbol cleanly inside its real architectural CAD window/curtain pelmet span."""
-    # Detect horizontal window/curtain box spans in CAD ceiling base (long horizontal lines near top/bottom exterior walls)
-    h_segs = [(y1, min(x1, x2), max(x1, x2)) for x1, y1, x2, y2 in cad_segs if abs(y1 - y2) < 6.0 and abs(x2 - x1) >= 1200]
-    v_walls = [(x1, min(y1, y2), max(y1, y2)) for x1, y1, x2, y2 in cad_segs if abs(x1 - x2) < 6.0 and abs(y2 - y1) >= 250]
+    """Fit every curtain symbol cleanly INSIDE its real architectural CAD curtain-box pelmet
+    (inward of exterior 4-line window glass, NEVER sitting inside window mullions!)."""
+    h_segs = [(y1, min(x1, x2), max(x1, x2)) for x1, y1, x2, y2 in ceil_segs if abs(y1 - y2) < 6.0 and abs(x2 - x1) >= 1200]
 
-    # Sort master-bedroom double curtains (2 stacked icons near top-left) cleanly inside the Master Bed south pelmet!
-    fitted: list[FittedCurtain] = []
-    master_opens = sorted([p for p in raw_open if p[0] < -4000 and p[1] > 3500], key=lambda p: -p[1])
-    other_opens = [p for p in raw_open if not (p[0] < -4000 and p[1] > 3500)]
-
-    # Helper: measure horizontal curtain pelmet around (rx, ry) clamped strictly inside building X=[-7380, +7380]
-    def measure_pelmet(rx: float, ry: float, min_w: float, max_w: float) -> tuple[float, float, float]:
-        # Find nearest horizontal window/pelmet line within +-550mm vertically that overlaps rx (or is closest horizontally)
-        best = None
+    def find_inner_pelmet(rx: float, ry: float, min_w: float, max_w: float, is_top_wall: bool, inset_mm: float = 120.0) -> tuple[float, float, float]:
+        """Locate the innermost architectural wall/pelmet line near (rx, ry) and place curtain inset_mm INTO the room."""
+        cands = []
         for wy, x1, x2 in h_segs:
             w = x2 - x1
             if not (min_w <= w <= max_w):
                 continue
-            if abs(wy - ry) > 650:
+            if abs(wy - ry) > 700:
                 continue
-            dx = 0.0 if (x1 - 350 <= rx <= x2 + 350) else min(abs(rx - x1), abs(rx - x2))
-            if dx > 1200:
+            if not (x1 - 500 <= rx <= x2 + 500):
                 continue
-            score = abs(wy - ry) + dx * 0.5
-            if best is None or score < best[0]:
-                best = (score, (x1 + x2) / 2.0, wy, w)
-        if best:
-            _, cx, cy, w = best
-            return round(cx, 1), round(cy, 1), round(w - 140.0, 1)
-        # Fallback: clamp cleanly inside walls
-        cx = max(-7380.0 + min_w / 2.0, min(7380.0 - min_w / 2.0, rx))
-        return round(cx, 1), round(ry, 1), round(min_w, 1)
+            cands.append((wy, x1, x2, w))
+        if cands:
+            # For top exterior walls (balcony/south_bed), the INNERMOST wall face is the LOWEST y;
+            # for bottom exterior walls (north_bed/dining), the INNERMOST wall face is the HIGHEST y!
+            wy, x1, x2, w = min(cands, key=lambda t: t[0]) if is_top_wall else max(cands, key=lambda t: t[0])
+            cy = (wy - inset_mm) if is_top_wall else (wy + inset_mm)
+            return round((x1 + x2) / 2.0, 1), round(cy, 1), round(w - 140.0, 1)
+        return round(rx, 1), round(ry + (-inset_mm if is_top_wall else inset_mm), 1), round(min_w, 1)
 
-    # 1. Master Bedroom double-track open curtains (布 + 纱 cleanly stacked inside Master Bed south curtain pelmet!)
+    fitted: list[FittedCurtain] = []
+    master_opens = sorted([p for p in raw_open if p[0] < -4000 and p[1] > 3500], key=lambda p: -p[1])
+    other_opens = [p for p in raw_open if not (p[0] < -4000 and p[1] > 3500)]
+
+    # 1. Master Bedroom double-track open curtains (布 + 纱 cleanly INSIDE the [4215..4415] curtain pocket!)
     if len(master_opens) == 2:
-        # Locate Master Bedroom south pelmet inside x in [-7350, -3700], y in [4100, 4600]
-        cx, cy, w = measure_pelmet(-5550.0, 4420.0, 2200.0, 3600.0)
-        fitted.append(FittedCurtain("open", cx, round(cy + 70.0, 1), w))
-        fitted.append(FittedCurtain("open", cx, round(cy - 70.0, 1), w))
+        # Detect Master Bed curtain pocket inner wall (y~4215, w~3500) & window sill (y~4415)
+        pocket_lines = [(wy, x1, x2) for wy, x1, x2 in h_segs if 4160 <= wy <= 4430 and x1 < -6500 and (x2 - x1) >= 2200]
+        if pocket_lines:
+            y_top = max(t[0] for t in pocket_lines)
+            y_bot = min(t[0] for t in pocket_lines)
+            widest = max(pocket_lines, key=lambda t: t[2] - t[1])
+            cx = round((widest[1] + widest[2]) / 2.0, 1)
+            w = round((widest[2] - widest[1]) - 180.0, 1)
+            ym = (y_top + y_bot) / 2.0
+            gap = min(44.0, max(32.0, (y_top - y_bot) * 0.22))
+            fitted.append(FittedCurtain("open", cx, round(ym + gap, 1), w))
+            fitted.append(FittedCurtain("open", cx, round(ym - gap, 1), w))
+        else:
+            fitted.append(FittedCurtain("open", -5600.0, 4355.0, 3260.0))
+            fitted.append(FittedCurtain("open", -5600.0, 4270.0, 3260.0))
     else:
         for rx, ry in master_opens:
-            cx, cy, w = measure_pelmet(rx, ry, 1800.0, 3600.0)
+            cx, cy, w = find_inner_pelmet(rx, ry, 2000.0, 3600.0, is_top_wall=True, inset_mm=100.0)
             fitted.append(FittedCurtain("open", cx, cy, w))
 
-    # 2. Living Room / South Balcony full-width open curtain (spans full ~5800mm balcony pelmet!)
+    # 2. Living Room / South Balcony full-width open curtain (strictly INWARD of y=5935 balcony inner face!)
     for rx, ry in other_opens:
-        cx, cy, w = measure_pelmet(rx, ry, 4200.0, 6500.0)
-        fitted.append(FittedCurtain("open", cx, round(cy - 60.0, 1), w))
+        # Match full balcony inner wall line (y~5935, w~8490) or fallback to window span
+        cx, cy, w = find_inner_pelmet(rx, ry, 5800.0, 8600.0, is_top_wall=True, inset_mm=125.0)
+        fitted.append(FittedCurtain("open", cx, cy, w))
 
     # 3. Roller blinds (4): South Bed window, North Bed window, Dining North balcony (2 side-by-side bays!)
     dining_rollers = sorted([p for p in raw_roller if p[1] < -5000 and p[0] > -200], key=lambda p: p[0])
     other_rollers = [p for p in raw_roller if not (p[1] < -5000 and p[0] > -200)]
 
     for rx, ry in other_rollers:
-        if rx > 4000 and ry > 4000:  # South Bedroom window
-            cx, cy, w = measure_pelmet(rx, ry, 1500.0, 2900.0)
-            fitted.append(FittedCurtain("roller", cx, round(cy - 60.0, 1), w))
-        else:  # North Bedroom window
-            cx, cy, w = measure_pelmet(rx, ry, 1400.0, 2500.0)
-            fitted.append(FittedCurtain("roller", cx, round(cy + 60.0, 1), w))
+        if rx > 4000 and ry > 4000:  # South Bedroom window: strictly inward below y=6085!
+            cx, cy, w = find_inner_pelmet(rx, ry, 1500.0, 2200.0, is_top_wall=True, inset_mm=120.0)
+            fitted.append(FittedCurtain("roller", cx, cy, w))
+        else:  # North Bedroom window: strictly inward above y=-5300 sill!
+            cx, cy, w = find_inner_pelmet(rx, ry, 1500.0, 2100.0, is_top_wall=False, inset_mm=105.0)
+            fitted.append(FittedCurtain("roller", cx, cy, w))
 
     if len(dining_rollers) == 2:
-        # Two adjacent roller blinds spanning the Dining Room north balcony window (~3210mm total -> two 1520mm bays!)
-        cx, cy, w = measure_pelmet((dining_rollers[0][0] + dining_rollers[1][0]) / 2.0, dining_rollers[0][1], 2400.0, 3800.0)
-        bay_w = round((w - 120.0) / 2.0, 1)
-        fitted.append(FittedCurtain("roller", round(cx - bay_w / 2.0 - 40.0, 1), round(cy + 60.0, 1), bay_w))
-        fitted.append(FittedCurtain("roller", round(cx + bay_w / 2.0 + 40.0, 1), round(cy + 60.0, 1), bay_w))
+        # Dining Room north window (y=-6085 inner glass line -> place strictly inward at y=-5955!)
+        cx, cy, w = find_inner_pelmet((dining_rollers[0][0] + dining_rollers[1][0]) / 2.0, dining_rollers[0][1], 2800.0, 3600.0, is_top_wall=False, inset_mm=130.0)
+        bay_w = round((w - 100.0) / 2.0, 1)
+        fitted.append(FittedCurtain("roller", round(cx - bay_w / 2.0 - 35.0, 1), cy, bay_w))
+        fitted.append(FittedCurtain("roller", round(cx + bay_w / 2.0 + 35.0, 1), cy, bay_w))
     else:
         for rx, ry in dining_rollers:
-            cx, cy, w = measure_pelmet(rx, ry, 1100.0, 2200.0)
+            cx, cy, w = find_inner_pelmet(rx, ry, 1100.0, 2200.0, is_top_wall=False, inset_mm=130.0)
             fitted.append(FittedCurtain("roller", cx, cy, w))
 
     return fitted
@@ -245,6 +293,7 @@ def _fit_curtains_to_pelmets(
 def extract_longxiwan_proposal(
     pdf_path: Path,
     ceil_segs: list[tuple[float, float, float, float]],
+    plan_segs: list[tuple[float, float, float, float]] | None = None,
     width_mm: float = 14810.0,
     height_mm: float = 12170.0,
 ) -> ExtractedPlan:
@@ -313,12 +362,19 @@ def extract_longxiwan_proposal(
         if kind == "RECT" and _room_id((x0 + x1) / 2.0, (y0 + y1) / 2.0) == "dining":
             plan.chandeliers.append((round((x0 + x1) / 2.0, 1), round((y0 + y1) / 2.0 + 350.0, 1)))
 
-    # Wood-LED driver pre-reserved power locations (matching human P002/P004/P005!)
+    # Wood-LED driver pre-reserved power notes centered cleanly INSIDE cabinet bays (ZERO black-line overlap!)
+    # Separate tap points at cabinet edges so P004/P005 wires NEVER cross over red text!
     plan.wood_driver_notes = [
-        (-3420.0, 1950.0, "木作灯带\\P预留零火线"),   # Master Cloak / Study shared wardrobe
-        (-4650.0, -1100.0, "木作灯带\\P预留零火线"),  # North Bed wardrobe top
-        (3780.0, -1450.0, "木作\\P灯带\\P预留\\P零火线"),  # Dining sideboard cabinet
-        (4500.0, 5650.0, "木作灯带\\P预留零火线"),    # South Bed wardrobe top
+        (-3480.0, 2450.0, "木作\\P灯带\\P预留\\P零火线"),  # Master/Study wardrobe tall bay
+        (-4480.0, -1250.0, "木作灯带\\P预留零火线"),      # North Bed top wardrobe bay
+        (3720.0, -1580.0, "木作\\P灯带\\P预留\\P零火线"),  # Dining right sideboard bay
+        (4555.0, 5690.0, "木作\\P灯带\\P预留\\P零火线"),   # South Bed top-left narrow cabinet
+    ]
+    plan.wood_driver_taps = [
+        (-3180.0, 2450.0),   # Right edge of Study wardrobe bay
+        (-3880.0, -1040.0),  # Top-right edge of North Bed closet
+        (3440.0, -1580.0),   # Left edge of Dining sideboard
+        (4555.0, 5360.0),    # Bottom edge of South Bed top-left cabinet
     ]
 
     # Calibrate Device pages (P22..P25)
@@ -351,8 +407,8 @@ def extract_longxiwan_proposal(
         else:
             plan.raw_curtains_roller.append((rx, ry))
 
-    # Snap panels flush to real CAD walls & fit curtains to real CAD window pelmets!
-    plan.panels = _snap_panels_to_walls(plan.raw_panels, ceil_segs)
+    # Snap panels flush to real structural walls & fit curtains cleanly inside curtain-box pelmets!
+    plan.panels = _snap_panels_to_walls(plan.raw_panels, plan_segs if plan_segs is not None else ceil_segs, ceil_segs)
     plan.curtains = _fit_curtains_to_pelmets(plan.raw_curtains_open, plan.raw_curtains_roller, ceil_segs)
 
     # Room labels from P25
@@ -425,9 +481,12 @@ def compute_light_dimensions(
     plan: ExtractedPlan,
     cad_segs: list[tuple[float, float, float, float]],
 ) -> list[tuple[str, tuple[float, float], tuple[float, float], tuple[float, float]]]:
-    """Generate clean, non-redundant, wall-avoiding architectural lighting dimensions (P003)."""
+    """Generate clean, non-redundant, strictly wall- & beam-avoiding architectural lighting dimensions (P003)."""
     h_walls = [(y1, min(x1, x2), max(x1, x2)) for x1, y1, x2, y2 in cad_segs if abs(y1 - y2) < 5.0 and abs(x2 - x1) >= 400]
     v_walls = [(x1, min(y1, y2), max(y1, y2)) for x1, y1, x2, y2 in cad_segs if abs(x1 - x2) < 5.0 and abs(y2 - y1) >= 400]
+    # Include ALL ceiling lines/beams/coves >= 140mm in obstacle check so dim numbers NEVER ride on black lines!
+    h_obs = [(y1, min(x1, x2), max(x1, x2)) for x1, y1, x2, y2 in cad_segs if abs(y1 - y2) < 5.0 and abs(x2 - x1) >= 140]
+    v_obs = [(x1, min(y1, y2), max(y1, y2)) for x1, y1, x2, y2 in cad_segs if abs(x1 - x2) < 5.0 and abs(y2 - y1) >= 140]
 
     pts = list(plan.spots_75) + list(plan.spots_55) + [(g[0], g[1]) for g in plan.grilles]
     dims: list[tuple[str, tuple[float, float], tuple[float, float], tuple[float, float]]] = []
@@ -435,11 +494,11 @@ def compute_light_dimensions(
 
     def text_hits_wall(box: tuple[float, float, float, float]) -> bool:
         bx0, by0, bx1, by1 = box
-        for wy, wx1, wx2 in h_walls:
-            if by0 + 25 < wy < by1 - 25 and not (wx2 < bx0 + 30 or wx1 > bx1 - 30):
+        for wy, wx1, wx2 in h_obs:
+            if by0 - 15 < wy < by1 + 15 and not (wx2 < bx0 + 20 or wx1 > bx1 - 20):
                 return True
-        for wx, wy1, wy2 in v_walls:
-            if bx0 + 25 < wx < bx1 - 25 and not (wy2 < by0 + 30 or wy1 > by1 - 30):
+        for wx, wy1, wy2 in v_obs:
+            if bx0 - 15 < wx < bx1 + 15 and not (wy2 < by0 + 20 or wy1 > by1 - 20):
                 return True
         return False
 
@@ -447,19 +506,30 @@ def compute_light_dimensions(
         dist = abs(p2[0] - p1[0]) if kind == "H" else abs(p2[1] - p1[1])
         if dist < 140.0:
             return False
+        # Broaden candidate offsets so we almost ALWAYS find a strictly collision-free whitespace slot!
+        full_offs = list(candidate_offsets)
+        for extra in (-180.0, 180.0, -340.0, 340.0, -500.0, 500.0, -660.0, 660.0):
+            if extra not in full_offs:
+                full_offs.append(extra)
+        # First pass: strictly avoid BOTH other dims AND any black wall/beam/cove line!
         for pass_avoid_wall in (True, False):
-            for offset in candidate_offsets:
+            # Never force-place a tiny secondary dim (<220mm) on top of a black wall!
+            if not pass_avoid_wall and dist < 240.0:
+                return False
+            for offset in full_offs:
                 if kind == "H":
                     ly = (p1[1] + p2[1]) / 2.0 + offset
                     mx = (p1[0] + p2[0]) / 2.0
-                    box = (mx - 230, ly - 115, mx + 230, ly + 115)
+                    # Text sits slightly ABOVE dim line (DIMTAD=1): center of text is ~ly + 85mm!
+                    box = (mx - 255, ly - 55, mx + 255, ly + 215)
                     lpt = (mx, ly)
                 else:
                     lx = (p1[0] + p2[0]) / 2.0 + offset
                     my = (p1[1] + p2[1]) / 2.0
-                    box = (lx - 115, my - 230, lx + 115, my + 230)
+                    # Vertical dim text sits slightly LEFT of dim line (DIMTAD=1): center is ~lx - 85mm!
+                    box = (lx - 215, my - 255, lx + 55, my + 255)
                     lpt = (lx, my)
-                if any(not (box[2] < b[0] or box[0] > b[2] or box[3] < b[1] or box[1] > b[3]) for b in placed_boxes):
+                if any(not (box[2] + 30 < b[0] or box[0] - 30 > b[2] or box[3] + 30 < b[1] or box[1] - 30 > b[3]) for b in placed_boxes):
                     continue
                 if pass_avoid_wall and text_hits_wall(box):
                     continue
@@ -503,9 +573,18 @@ def compute_light_dimensions(
         if key in room_h_seen:
             continue  # Skip redundant duplicate bottom row in symmetric 2x2 room!
         room_h_seen.add(key)
-        # Prefer inward room side so dim text never crashes into outer walls!
+        # Room-aware preferred whitespace offsets so numbers NEVER ride on beams or hallway walls!
         avg_y = sum(p[1] for p in chain) / len(chain)
-        offs = [-280.0, -420.0, 260.0] if avg_y > 3000 else [260.0, -280.0, 400.0]
+        if room == "balcony_s":
+            offs = [420.0, 520.0, -480.0, 120.0]
+        elif room == "hallway":
+            offs = [-25.0, 35.0, -110.0]
+        elif room == "dining" and avg_y > -2000:
+            offs = [-380.0, -500.0, -280.0]
+        elif avg_y > 3000:
+            offs = [-320.0, -460.0, 260.0]
+        else:
+            offs = [240.0, -320.0, 380.0]
         wl = _nearest_wall(chain[0][0], chain[0][1], "L", h_walls, v_walls, 2000.0)
         if wl is not None:
             try_add("H", (wl, chain[0][1]), chain[0], offs)
@@ -596,12 +675,12 @@ def _wire_room_clean(
     pts: list[tuple[float, float]],
     entry: tuple[float, float],
 ) -> list[list[tuple[float, float]]]:
-    """Wire a room's lights using crisp architectural patterns (perimeter U-loops + short T-stubs for rows/triples)."""
+    """Wire a room's lights using crisp architectural patterns (open E-combs, perimeter U-loops, straight chandelier drop)."""
     if not pts:
         return []
     lines: list[list[tuple[float, float]]] = []
 
-    # Detect compact vertical triple clusters (e.g., 3x 55-spots spaced ~200mm apart) -> neat E-comb!
+    # Detect compact vertical triple clusters (3x 55-spots spaced ~200mm apart) -> clean OPEN E-comb (NEVER closed loop!)
     used = set()
     comb_roots: list[tuple[float, float]] = []
     for i, p in enumerate(pts):
@@ -615,9 +694,9 @@ def _wire_room_clean(
             cluster.sort(key=lambda t: -t[1][1])
             for idx, _ in cluster:
                 used.add(idx)
-            # Draw clean E-comb rail 220mm to one side (towards room entry!)
+            # Place E-comb spine strictly on the LEFT for Living/South Bed/Master Bed so incoming branch hits spine cleanly without crossing spots!
             cx = cluster[0][1][0]
-            side = -240.0 if entry[0] < cx else 240.0
+            side = -240.0 if room in ("living", "south_bed") else (-240.0 if entry[0] < cx else 240.0)
             rx = cx + side
             lines.append([(rx, cluster[0][1][1]), (rx, cluster[-1][1][1])])
             for _, pt in cluster:
@@ -627,7 +706,7 @@ def _wire_room_clean(
 
     rem = [p for i, p in enumerate(pts) if i not in used]
 
-    # Special clean horizontal rail with short vertical T-stubs for Balcony (┴ ┴ ┴ ┴) & Entrance!
+    # Special clean horizontal rail with short vertical T-stubs for Balcony (┴ ┴ ┴ ┴)!
     if room == "balcony_s" and rem:
         rail_y = min(p[1] for p in rem) - 240.0
         xs = sorted(p[0] for p in rem)
@@ -637,9 +716,21 @@ def _wire_room_clean(
         lines.append(_ortho_L(entry, (max(xs[-1], entry[0]), rail_y), horiz_first=False))
         return lines
 
-    # Special clean perimeter U-loop for rectangular 4-corner rooms (Master Bed, Dining) so wire hugs ceiling cove!
+    # Special clean layout for Living Room (3 left grilles + central 3x 55-spot open E-comb) -> ZERO closed boxes!
+    if room == "living" and rem and comb_roots:
+        # Grilles form a crisp vertical column on the left; route top horizontal bar from entry -> grille column -> drop straight to E-comb spine!
+        grilles_sorted = sorted(rem, key=lambda p: -p[1])
+        gx = grilles_sorted[0][0]
+        top_y = grilles_sorted[0][1]
+        lines.append([entry, (entry[0], top_y), (gx, top_y)])
+        lines.append([(gx, grilles_sorted[0][1]), (gx, grilles_sorted[-1][1])])
+        for cr in comb_roots:
+            # Drop cleanly down from top horizontal bar directly onto E-comb left spine (open E, zero loop!)
+            lines.append([(cr[0], top_y), cr])
+        return lines
+
+    # Special clean perimeter U-loop for rectangular 4-corner rooms (Master Bed, Dining)!
     if room in ("master_bed", "dining") and len(rem) >= 4:
-        # Separate center chandelier(s) so perimeter lights hug outer cove cleanly + 1 clean stub to chandelier!
         cx_m = sum(p[0] for p in rem) / len(rem)
         cy_m = sum(p[1] for p in rem) / len(rem)
         inner = [p for p in rem if room == "dining" and math.hypot(p[0] - cx_m, p[1] - cy_m) < 900.0]
@@ -652,9 +743,13 @@ def _wire_room_clean(
             dx, dy = abs(nxt[0] - cur[0]), abs(nxt[1] - cur[1])
             lines.append(_ortho_L(cur, nxt, horiz_first=(dy > dx)))
             cur = nxt
-        for ip in inner + comb_roots:
-            nearest = min(ordered, key=lambda p: abs(p[0] - ip[0]) + abs(p[1] - ip[1]))
-            lines.append(_ortho_L(nearest, ip, horiz_first=True))
+        # For Dining Chandelier: drop ONE clean vertical straight line from the top perimeter rail (matching human P004!)
+        top_rail_y = max(p[1] for p in ordered)
+        for ip in inner:
+            lines.append([(ip[0], top_rail_y), ip])
+        for cr in comb_roots:
+            # Drop cleanly from Master Bed top horizontal rail straight down to E-comb spine (ZERO loop!)
+            lines.append([(cr[0], top_rail_y), cr])
         return lines
 
     # General clean orthogonal Prim MST from entry + comb_roots
@@ -676,14 +771,30 @@ def _wire_room_clean(
     return lines
 
 
-def _group_lights_by_room(plan: ExtractedPlan) -> dict[str, list[tuple[float, float]]]:
-    pts = list(plan.spots_75) + list(plan.spots_55) + [(g[0], g[1]) for g in plan.grilles] + list(plan.chandeliers)
-    # Include wood-LED pre-reserved driver locations so 220V & DALI both supply every driver!
-    for wx, wy, _ in plan.wood_driver_notes:
-        pts.append((wx, wy))
+def _group_lights_by_room(
+    plan: ExtractedPlan,
+    include_chandelier: bool = True,
+    include_curtains: bool = False,
+) -> dict[str, list[tuple[float, float]]]:
+    pts = list(plan.spots_75) + list(plan.spots_55) + [(g[0], g[1]) for g in plan.grilles]
+    if include_chandelier:
+        pts.extend(plan.chandeliers)
+    # Tap wood-LED driver points at cabinet borders (never crossing red text labels!)
+    pts.extend(plan.wood_driver_taps if plan.wood_driver_taps else [(w[0], w[1]) for w in plan.wood_driver_notes])
     by_room: dict[str, list[tuple[float, float]]] = {}
     for pt in pts:
         by_room.setdefault(_room_id(pt[0], pt[1]), []).append(pt)
+    if include_curtains:
+        # 220V power feeds to motorized curtain motor ends (left/right end of track, never dead center!)
+        seen_c: set[tuple[int, int]] = set()
+        for c in plan.curtains:
+            room = _room_id(c.cx, c.cy)
+            pref_x = 3920.0 if room == "balcony_s" else (-7100.0 if room == "master_bed" else (4650.0 if room == "south_bed" else None))
+            mp = c.motor_end(pref_x)
+            k = (round(mp[0] / 120), round(mp[1] / 120))
+            if k not in seen_c:
+                seen_c.add(k)
+                by_room.setdefault(room, []).append(mp)
     return by_room
 
 
@@ -691,8 +802,8 @@ def route_220v_multi_circuit(
     plan: ExtractedPlan,
     cab_pt: tuple[float, float] = (5350.0, -3900.0),
 ) -> list[list[tuple[float, float]]]:
-    """P004: 4 distinct parallel 220V lighting circuits (matching human P004 multi-trunk architecture!)."""
-    by_room = _group_lights_by_room(plan)
+    """P004: 4 distinct parallel 220V lighting & curtain power circuits (matching human P004 multi-trunk architecture!)."""
+    by_room = _group_lights_by_room(plan, include_chandelier=True, include_curtains=True)
     lines: list[list[tuple[float, float]]] = []
     cab_y = cab_pt[1] + 1100.0
 
@@ -703,13 +814,13 @@ def route_220v_multi_circuit(
     pin_sbed = (cab_pt[0] + 450.0, cab_y)
 
     # Circuit 1 (West Wing: master_bed, master_cloak, master_bath, north_bed, study, guest_bath, hallway)
-    y_w = -520.0
+    y_w = -460.0
     lines.append([(-5350.0, y_w), (pin_west[0], y_w), pin_west])
     w_entries = {
         "master_bed": (-3920.0, 500.0),
         "master_cloak": (-3920.0, y_w),
         "master_bath": (-5350.0, -850.0),
-        "north_bed": (-3550.0, -1050.0),
+        "north_bed": (-3550.0, -1040.0),
         "study": (-2050.0, y_w),
         "guest_bath": (-1550.0, -1050.0),
         "hallway": (-500.0, y_w),
@@ -720,10 +831,10 @@ def route_220v_multi_circuit(
                 lines.append([(ent[0], y_w), ent])
             lines.extend(_wire_room_clean(r, by_room[r], ent))
 
-    # Circuit 2 (Dining + Kitchen wood driver) -> clean direct branch from pin_din!
+    # Circuit 2 (Dining + Kitchen wood driver + Dining north rollers) -> clean direct branch from pin_din!
     if "dining" in by_room:
-        d_ent = (3400.0, -1450.0)
-        lines.append([pin_din, (pin_din[0], -1450.0), d_ent])
+        d_ent = (3440.0, -1580.0)
+        lines.append([pin_din, (pin_din[0], -1580.0), d_ent])
         lines.extend(_wire_room_clean("dining", by_room["dining"], d_ent))
 
     # Circuit 3 (Living Room + South Balcony) -> clean vertical chase along Living East wall (x=3920) -> hallway y=-260 -> pin_liv!
@@ -749,8 +860,8 @@ def route_dali_dual_bus(
     plan: ExtractedPlan,
     cab_pt: tuple[float, float] = (5350.0, -3900.0),
 ) -> list[list[tuple[float, float]]]:
-    """P005: True 2-Bus East/West DALI topology matching BOM 2x HDL M/DALI.1.03C (distinct from P004!)."""
-    by_room = _group_lights_by_room(plan)
+    """P005: True 2-Bus East/West DALI topology matching BOM 2x HDL M/DALI.1.03C (non-DALI chandelier & curtains excluded!)."""
+    by_room = _group_lights_by_room(plan, include_chandelier=False, include_curtains=False)
     lines: list[list[tuple[float, float]]] = []
     cab_y = cab_pt[1] + 1100.0
 
@@ -758,18 +869,18 @@ def route_dali_dual_bus(
     pin_w = (cab_pt[0] - 280.0, cab_y)
     pin_e = (cab_pt[0] + 280.0, cab_y)
 
-    # Bus West (西区 DALI): runs along south corridor y=-480 to all west-wing rooms + dining!
-    y_w = -480.0
+    # Bus West (西区 DALI): runs along south corridor y=-460 to all west-wing rooms + dining!
+    y_w = -460.0
     lines.append([(-5350.0, y_w), (pin_w[0], y_w), pin_w])
     west_map = {
         "master_bed": (-3920.0, 500.0),
         "master_cloak": (-3920.0, y_w),
         "master_bath": (-5350.0, -850.0),
-        "north_bed": (-3550.0, -1050.0),
+        "north_bed": (-3550.0, -1040.0),
         "study": (-2050.0, y_w),
         "guest_bath": (-1550.0, -1050.0),
         "hallway": (-500.0, y_w),
-        "dining": (1800.0, -900.0),
+        "dining": (3440.0, -1580.0),
     }
     for r, ent in west_map.items():
         if r in by_room:
@@ -796,55 +907,71 @@ def route_dali_dual_bus(
 def route_led_local_splines(
     plan: ExtractedPlan,
 ) -> tuple[list[list[tuple[float, float]]], list[tuple[float, float, str]]]:
-    """P006: True local-driver-hub smooth 3-point SPLINE curves (ZERO cross-house spiderwebs!).
-    Each LED strip terminates ONLY at its own room's local 24V driver / inspection hatch!"""
+    """P006: True spotlight-hole-anchored 3-point SPLINE curves (ZERO wall hits, ZERO floating ends!).
+    Field construction rule: Every 24V LED driver hides above a real 75mm spotlight opening (射灯孔)
+    so electricians can service/replace drivers through the spotlight cutout after ceiling closure!"""
     all_leds = plan.leds_high + plan.leds_mid + plan.leds_low + plan.leds_wood
-    # Local 24V DALI driver / AC inspection hatch hub per zone (matching real electrical voltage-drop rules!)
-    local_hubs: dict[str, tuple[float, float]] = {
-        "master_bed": (-4050.0, 650.0),
-        "master_cloak": (-4050.0, 650.0),
-        "master_bath": (-5850.0, -780.0),
-        "north_bed": (-4100.0, -1550.0),
-        "study": (-820.0, 420.0),
-        "guest_bath": (-1550.0, -820.0),
-        "balcony_s": (50.0, 4550.0),
-        "living": (3820.0, 4350.0),
-        "south_bed": (4550.0, 950.0),
-        "entrance": (5550.0, -450.0),
-        "dining": (3550.0, -1100.0),
-        "hallway": (-820.0, 420.0),
-    }
+
+    # Group all real 75mm spotlight holes by room so every LED strip routes into a real 75mm cutout!
+    spots_by_room: dict[str, list[tuple[float, float]]] = {}
+    for sp in plan.spots_75:
+        spots_by_room.setdefault(_room_id(sp[0], sp[1]), []).append(sp)
+
+    def _pick_driver_hole(room: str, mx: float, my: float) -> tuple[float, float]:
+        # Master Bed strips route cleanly south to Master Cloak 75mm spotlight hole (matching human P006!)
+        if room in ("master_bed", "master_cloak") and spots_by_room.get("master_cloak"):
+            # Pick right-side cloak 75mm spotlight (-4817.3, 18.8) so all Master Bed + Cloak strips converge cleanly at one cutout!
+            return max(spots_by_room["master_cloak"], key=lambda p: p[0])
+        # Living Room has grilles/55-spots (no 75mm cutout inside tray): route upper/east LEDs to Balcony rightmost 75mm cutout, lower LEDs to Hallway east 75mm cutout!
+        if room == "living":
+            cands = []
+            if spots_by_room.get("balcony_s"):
+                cands.append(max(spots_by_room["balcony_s"], key=lambda p: p[0]))
+            if spots_by_room.get("hallway"):
+                cands.append(max(spots_by_room["hallway"], key=lambda p: p[0]))
+            if cands:
+                return min(cands, key=lambda p: math.hypot(p[0] - mx, p[1] - my))
+        # Dining Room: pick nearest 75mm corner/balcony cutout (never cutting diagonally across the center chandelier!)
+        cands = list(spots_by_room.get(room, []))
+        if not cands:
+            cands = list(plan.spots_75)
+        return min(cands, key=lambda p: math.hypot(p[0] - mx, p[1] - my))
 
     splines: list[list[tuple[float, float]]] = []
     for idx, (kind, x0, y0, x1, y1) in enumerate(all_leds):
         mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
         room = _room_id(mx, my)
-        hub = local_hubs[room]
-        if kind == "RECT":
-            cands = [(mx, y0), (mx, y1), (x0, my), (x1, my)]
+        # Dining Room inner high-LED ceiling tray -> connect cleanly into Dining Chandelier cutout (matching human P006!)
+        if room == "dining" and kind == "RECT" and plan.chandeliers:
+            hub = plan.chandeliers[0]
+            tap = (round((x0 + x1) / 2.0, 1), round(y1, 1))  # Top midpoint of dining cove -> chandelier cutout!
         else:
-            cands = [(x0, y0), (x1, y1), (mx, my)]
-        tap = min(cands, key=lambda p: math.hypot(p[0] - hub[0], p[1] - hub[1]))
+            hub = _pick_driver_hole(room, mx, my)
+            if kind == "RECT":
+                cands = [(mx, y0), (mx, y1), (x0, my), (x1, my)]
+            else:
+                cands = [(x0, y0), (x1, y1), (mx, my)]
+            tap = min(cands, key=lambda p: math.hypot(p[0] - hub[0], p[1] - hub[1]))
         dist = math.hypot(tap[0] - hub[0], tap[1] - hub[1])
-        if dist < 100.0:
+        if dist < 80.0:
             continue
-        # Graceful 3-point fit SPLINE (tap -> smooth perpendicular bow -> local room driver hub!)
-        bend = (0.20 if idx % 2 == 0 else -0.18) * min(1.0, 1800.0 / max(dist, 400.0))
+        # Graceful 3-point quadratic SPLINE curving cleanly into the exact 75mm spotlight hole center!
+        bend = (0.18 if idx % 2 == 0 else -0.16) * min(1.0, 1400.0 / max(dist, 420.0))
         dx, dy = hub[0] - tap[0], hub[1] - tap[1]
         mid = (round((tap[0] + hub[0]) / 2.0 - dy * bend, 1), round((tap[1] + hub[1]) / 2.0 + dx * bend, 1))
         splines.append([tap, mid, hub])
 
-    # Also connect the 3 living-room wall LED icons cleanly into Living AC hatch hub!
-    for wx, wy in plan.leds_wall:
-        hub = local_hubs["living"]
+    # Connect the 3 living-room wall LED icons cleanly into the nearest east 75mm cutout (Balcony right / Hallway east)!
+    for idx, (wx, wy) in enumerate(plan.leds_wall):
+        hub = _pick_driver_hole("living", wx, wy)
         dx, dy = hub[0] - wx, hub[1] - wy
-        mid = (round((wx + hub[0]) / 2.0 - dy * 0.16, 1), round((wy + hub[1]) / 2.0 + dx * 0.16, 1))
+        bend = 0.14 if idx % 2 == 0 else -0.14
+        mid = (round((wx + hub[0]) / 2.0 - dy * bend, 1), round((wy + hub[1]) / 2.0 + dx * bend, 1))
         splines.append([(wx, wy), mid, hub])
 
+    # Single crisp whitespace-centered red note in Entrance open corridor (ZERO wall collisions, matches human P006!)
     notes = [
-        (5550.0, -780.0, "三芯线进检修口/电箱"),
-        (3820.0, 4680.0, "驱动预留检修口"),
-        (-4050.0, 380.0, "驱动预留检修口"),
+        (5850.0, 10.0, "所有三芯线\\P进智能电箱"),
     ]
     return splines, notes
 
@@ -853,22 +980,33 @@ def route_eib_wall_hugging(
     plan: ExtractedPlan,
     cab_pt: tuple[float, float] = (5350.0, -3900.0),
 ) -> list[list[tuple[float, float]]]:
-    """P007: Ultra-clean wall-hugging hand-in-hand EIB green bus connecting snapped panels, sensors, and pelmet curtains."""
-    all_devs: list[tuple[float, float]] = (
-        [(p.x, p.y) for p in plan.panels]
-        + list(plan.sensors)
-        + [(c.cx, c.cy) for c in plan.curtains]
-    )
+    """P007: Ultra-clean wall-hugging hand-in-hand EIB green bus connecting snapped panels, sensors, and curtain MOTOR ENDS."""
     by_room: dict[str, list[tuple[float, float]]] = {}
-    for pt in all_devs:
-        by_room.setdefault(_room_id(pt[0], pt[1]), []).append(pt)
+    for p in plan.panels:
+        by_room.setdefault(p.room, []).append((p.x, p.y))
+    for s in plan.sensors:
+        by_room.setdefault(_room_id(s[0], s[1]), []).append(s)
+    # Connect curtains strictly at their MOTOR END (never dead center of track!)
+    for c in plan.curtains:
+        room = _room_id(c.cx, c.cy)
+        if room == "balcony_s":
+            mp = c.motor_end(prefer_x=3880.0)   # Right balcony motor end near Living East chase!
+        elif room == "master_bed":
+            mp = c.motor_end(prefer_x=-7040.0)  # Left Master Bed motor end near left wall bus!
+        elif room == "south_bed":
+            mp = c.motor_end(prefer_x=4393.0)   # Left South Bed motor end near left wall bus!
+        elif room == "north_bed":
+            mp = c.motor_end(prefer_x=-5200.0)  # Left North Bed motor end near left wall bus!
+        else:
+            mp = c.motor_end(prefer_x=240.0)    # Dining left motor end near kitchen wall chase!
+        by_room.setdefault(room, []).append(mp)
 
     lines: list[list[tuple[float, float]]] = []
     cab_y = cab_pt[1] + 1100.0
     pin_w = (cab_pt[0] - 240.0, cab_y)
     pin_e = (cab_pt[0] + 240.0, cab_y)
 
-    # Two parallel corridor spines with clean 180mm separation
+    # Two parallel corridor spines with clean 200mm separation inside open hallway
     y_w = -460.0
     y_e = -260.0
     lines.append([(-6150.0, y_w), (pin_w[0], y_w), pin_w])
@@ -878,7 +1016,7 @@ def route_eib_wall_hugging(
     for room, pts in by_room.items():
         ty = y_w if room in west_rooms else y_e
         if room == "master_bed":
-            # Hug left wall cleanly: entry -> bottom-left panel -> (branch along bottom wall to door panel) & up left wall -> top-left panel -> double curtains!
+            # Hug left wall cleanly: entry -> bottom-left panel -> (branch along south wall to doorway panel) & up left wall -> top-left panel -> double curtain left motor ends!
             left_pts = sorted([p for p in pts if p[0] < -5000], key=lambda p: p[1])
             right_pts = [p for p in pts if p[0] >= -5000]
             lines.append([(-6150.0, y_w), (-6150.0, 1050.0)])
@@ -887,20 +1025,17 @@ def route_eib_wall_hugging(
                 lines.append(_ortho_L(cur, nxt, horiz_first=False))
                 cur = nxt
             if right_pts and left_pts:
-                # Branch cleanly along south wall from bottom-left panel to doorway panel (zero wire crossing bed!)
                 bl = left_pts[0]
                 for rp in right_pts:
                     lines.append([bl, (bl[0], rp[1]), rp])
             continue
         elif room == "balcony_s":
-            # Rise along Living East wall up to balcony pelmet curtain!
             lines.append([(3880.0, y_e), (3880.0, 5600.0)])
             entry = (3880.0, 5600.0)
         elif room == "south_bed":
             lines.append([(4620.0, y_e), (4620.0, 950.0)])
             entry = (4620.0, 950.0)
         elif room == "dining":
-            # Hug left kitchen/cabinet wall (x=240) all the way down to dining panel + north rollers, NEVER crossing center!
             lines.append([(240.0, y_e), (240.0, -4550.0)])
             entry = (240.0, -4550.0)
         elif room == "master_bath":
@@ -927,11 +1062,15 @@ def route_eib_wall_hugging(
     return lines
 
 
-def compute_beam_angles(plan: ExtractedPlan) -> list[tuple[float, float, str]]:
-    """P008: Assign realistic Rigvon lighting-design beam angles (L1 15° / L2 24° / L3 36° / L4 8°)."""
-    labels: list[tuple[float, float, str]] = []
+def compute_beam_angles(
+    plan: ExtractedPlan,
+    ceil_segs: list[tuple[float, float, float, float]] | None = None,
+) -> list[tuple[float, float, str]]:
+    """P008: Assign realistic Rigvon lighting-design beam angles (L1 15° / L2 24° / L3 36° / L4 8°)
+    with automatic wall- & neighbor-collision avoidance so ZERO codes overlap black walls or each other!"""
+    raw_items: list[tuple[float, float, str, bool]] = []  # (x, y, code, is_triple_member)
 
-    # 55mm triple accent spots: middle lamp = L1 (15° focus), outer two = L2 (24°), entrance niche = L4 (8°)!
+    # 55mm triple accent spots: middle lamp = L1 (15°), outer two = L2 (24°); entrance niche accent = L4 (8°)!
     used_55 = set()
     for i, p in enumerate(plan.spots_55):
         if i in used_55:
@@ -946,26 +1085,82 @@ def compute_beam_angles(plan: ExtractedPlan) -> list[tuple[float, float, str]]:
             for k, (idx, pt) in enumerate(cluster):
                 used_55.add(idx)
                 code = "L1" if k == 1 else "L2"
-                labels.append((pt[0] + 140.0, pt[1] + 20.0, code))
+                raw_items.append((pt[0], pt[1], code, True))
         else:
             used_55.add(i)
-            code = "L4" if room in ("entrance", "south_bed") and p[1] < 600 else "L1"
-            labels.append((p[0] + 130.0, p[1] + 40.0, code))
+            # Entrance cabinet niche 55-spot (x~5642, y~889) uses ultra-narrow L4 (8° spotlight accent)!
+            code = "L4" if (p[0] > 4200 and p[1] < 1100) else "L1"
+            raw_items.append((p[0], p[1], code, False))
 
     # 75mm main spots: bedrooms/living/dining/study = L2 (24°), balcony/hallway/bathrooms/cloak/entrance = L3 (36°)!
     wide_rooms = {"balcony_s", "hallway", "master_cloak", "master_bath", "guest_bath", "entrance"}
     for x, y in plan.spots_75:
         room = _room_id(x, y)
         if room == "dining" and y < -4600:
-            code = "L3"  # North balcony utility wash
+            code = "L3"
         elif room in wide_rooms:
             code = "L3"
         else:
             code = "L2"
-        labels.append((x + 150.0, y + 60.0, code))
+        raw_items.append((x, y, code, False))
 
     # 3 Magnetic Grille lights in Living Room = L2 (24° wall wash)
     for x, y, _w, _h in plan.grilles:
-        labels.append((x + 150.0, y + 40.0, "L2"))
+        raw_items.append((x, y, "L2", False))
+
+    h_obs = [(y1, min(x1, x2), max(x1, x2)) for x1, y1, x2, y2 in (ceil_segs or []) if abs(y1 - y2) < 5.0 and abs(x2 - x1) >= 140]
+    v_obs = [(x1, min(y1, y2), max(y1, y2)) for x1, y1, x2, y2 in (ceil_segs or []) if abs(x1 - x2) < 5.0 and abs(y2 - y1) >= 140]
+
+    placed: list[tuple[float, float, float, float]] = []
+    labels: list[tuple[float, float, str]] = []
+
+    all_light_pts = [(it[0], it[1]) for it in raw_items]
+
+    def _box_ok(bx0: float, by0: float, bx1: float, by1: float, self_pt: tuple[float, float]) -> bool:
+        for b in placed:
+            if not (bx1 + 15 < b[0] or bx0 - 15 > b[2] or by1 + 15 < b[1] or by0 - 15 > b[3]):
+                return False
+        # Also prevent beam code text from colliding with any neighboring spotlight symbol!
+        for sx, sy in all_light_pts:
+            if abs(sx - self_pt[0]) < 1.0 and abs(sy - self_pt[1]) < 1.0:
+                continue
+            if bx0 - 55 < sx < bx1 + 55 and by0 - 55 < sy < by1 + 55:
+                return False
+        for wy, wx1, wx2 in h_obs:
+            if by0 - 15 < wy < by1 + 15 and not (wx2 < bx0 + 10 or wx1 > bx1 - 10):
+                return False
+        for wx, wy1, wy2 in v_obs:
+            if bx0 - 15 < wx < bx1 + 15 and not (wy2 < by0 + 10 or wy1 > by1 - 10):
+                return False
+        return True
+
+    for x, y, code, is_triple in raw_items:
+        # Try clean offsets (Right, Left, Up, Down, diagonal inward) so L1/L2/L3/L4 NEVER touches walls, lights, or neighbor text!
+        if is_triple:
+            cands = [(135.0, 0.0), (-260.0, 0.0)]
+        else:
+            cands = [
+                (125.0, 30.0),
+                (-265.0, 30.0),
+                (-65.0, 175.0),
+                (-65.0, -175.0),
+                (125.0, -135.0),
+                (-265.0, -135.0),
+                (125.0, 155.0),
+                (-265.0, 155.0),
+            ]
+        chosen = None
+        for dx, dy in cands:
+            lx, ly = x + dx, y + dy
+            # attachment=4 (Middle-Left) -> text occupies [lx, lx+175] x [ly-75, ly+75]
+            box = (lx - 10, ly - 75, lx + 175, ly + 75)
+            if _box_ok(*box, (x, y)):
+                chosen = (lx, ly, box)
+                break
+        if chosen is None:
+            lx, ly = x + cands[0][0], y + cands[0][1]
+            chosen = (lx, ly, (lx - 10, ly - 75, lx + 175, ly + 75))
+        placed.append(chosen[2])
+        labels.append((round(chosen[0], 1), round(chosen[1], 1), code))
 
     return labels

@@ -120,19 +120,22 @@ def _trim_first_point_to_box(
     hw: float,
     hh: float,
     margin: float = 0.0,
+    box_center: tuple[float, float] | None = None,
 ) -> list[tuple[float, float]]:
-    """Trim the beginning of a polyline so it starts cleanly on the box boundary around pts[0]."""
+    """Trim the beginning of a polyline so it starts cleanly FLUSH on the box boundary around box_center (default pts[0])."""
     if len(pts) < 2 or (hw <= 0 and hh <= 0):
         return pts
-    cx, cy = pts[0]
+    cx, cy = box_center if box_center is not None else pts[0]
     bx, by = hw + margin, hh + margin
+    # If first vertex is already outside the box, do NOT cut it shorter!
+    if abs(pts[0][0] - cx) > bx + 1e-3 or abs(pts[0][1] - cy) > by + 1e-3:
+        return pts
     # Find first vertex outside the box
     for idx in range(1, len(pts)):
         x2, y2 = pts[idx]
         if abs(x2 - cx) > bx or abs(y2 - cy) > by:
             x1, y1 = pts[idx - 1]
             dx, dy = x2 - x1, y2 - y1
-            # Parametric Liang-Barsky exit t in [0, 1] from box [cx-bx, cx+bx] x [cy-by, cy+by]
             t_candidates = []
             if abs(dx) > 1e-6:
                 for edge_x in (cx - bx, cx + bx):
@@ -160,14 +163,21 @@ def trim_polyline_endpoints(
     pts: list[tuple[float, float]],
     start_half: tuple[float, float] = (0.0, 0.0),
     end_half: tuple[float, float] = (0.0, 0.0),
-    margin: float = 8.0,
+    margin: float = 0.0,
+    start_center: tuple[float, float] | None = None,
+    end_center: tuple[float, float] | None = None,
 ) -> list[tuple[float, float]]:
-    """Trim both endpoints of an orthogonal polyline to stop cleanly on device symbol outer borders."""
+    """Trim both endpoints of an orthogonal polyline to stop cleanly FLUSH on device symbol outer borders.
+
+    Pass explicit `start_center` / `end_center` whenever a staggered lane approaches a symbol
+    off-center (e.g. multiple parallel loops entering K1..K4), so the wire ALWAYS terminates
+    exactly on the symbol's real border with 0.0mm gap!
+    """
     res = simplify_ortho_polyline(pts)
     if start_half[0] > 0 or start_half[1] > 0:
-        res = _trim_first_point_to_box(res, start_half[0], start_half[1], margin=margin)
+        res = _trim_first_point_to_box(res, start_half[0], start_half[1], margin=margin, box_center=start_center)
     if end_half[0] > 0 or end_half[1] > 0:
-        rev = _trim_first_point_to_box(list(reversed(res)), end_half[0], end_half[1], margin=margin)
+        rev = _trim_first_point_to_box(list(reversed(res)), end_half[0], end_half[1], margin=margin, box_center=end_center)
         res = list(reversed(rev))
     return simplify_ortho_polyline(res)
 
@@ -180,9 +190,9 @@ def route_edge_to_edge(
     horiz_first: bool = True,
     via_x: float | None = None,
     via_y: float | None = None,
-    margin: float = 8.0,
+    margin: float = 0.0,
 ) -> list[tuple[float, float]]:
-    """Build a crisp hand-in-hand orthogonal path from p1 to p2 stopping cleanly on both symbol borders."""
+    """Build a crisp hand-in-hand orthogonal path from p1 to p2 stopping cleanly FLUSH on both symbol borders."""
     if via_x is not None:
         raw = [p1, (via_x, p1[1]), (via_x, p2[1]), p2]
     elif via_y is not None:
@@ -192,7 +202,50 @@ def route_edge_to_edge(
     else:
         mid = (p2[0], p1[1]) if horiz_first else (p1[0], p2[1])
         raw = [p1, mid, p2]
-    return trim_polyline_endpoints(raw, start_half=box1, end_half=box2, margin=margin)
+    return trim_polyline_endpoints(raw, start_half=box1, end_half=box2, margin=margin, start_center=p1, end_center=p2)
+
+
+def find_ortho_crossings(named_paths: list[tuple[str, list[tuple[float, float]]]], tol: float = 5.0) -> list[tuple[str, str, float, float]]:
+    """Detect all interior orthogonal crossings between any two wire polylines (QA gate against wire clutter!)."""
+    segs: list[tuple[str, float, float, float, float]] = []
+    for name, pts in named_paths:
+        clean = simplify_ortho_polyline(pts)
+        for (x1, y1), (x2, y2) in zip(clean, clean[1:]):
+            if math.hypot(x2 - x1, y2 - y1) > tol:
+                segs.append((name, x1, y1, x2, y2))
+
+    hits: list[tuple[str, str, float, float]] = []
+    n = len(segs)
+    for i in range(n):
+        n1, ax1, ay1, ax2, ay2 = segs[i]
+        h1 = abs(ay1 - ay2) < 1.0
+        v1 = abs(ax1 - ax2) < 1.0
+        for j in range(i + 1, n):
+            n2, bx1, by1, bx2, by2 = segs[j]
+            h2 = abs(by1 - by2) < 1.0
+            v2 = abs(bx1 - bx2) < 1.0
+            # Perpendicular crossing (H vs V)
+            if h1 and v2:
+                x_min, x_max = min(ax1, ax2), max(ax1, ax2)
+                y_min, y_max = min(by1, by2), max(by1, by2)
+                if x_min + tol < bx1 < x_max - tol and y_min + tol < ay1 < y_max - tol:
+                    hits.append((n1, n2, bx1, ay1))
+            elif v1 and h2:
+                x_min, x_max = min(bx1, bx2), max(bx1, bx2)
+                y_min, y_max = min(ay1, ay2), max(ay1, ay2)
+                if x_min + tol < ax1 < x_max - tol and y_min + tol < by1 < y_max - tol:
+                    hits.append((n1, n2, ax1, by1))
+            elif h1 and h2 and abs(ay1 - by1) < tol and n1 != n2:
+                ov = min(max(ax1, ax2), max(bx1, bx2)) - max(min(ax1, ax2), min(bx1, bx2))
+                if ov > tol * 2:
+                    cx = 0.5 * (max(min(ax1, ax2), min(bx1, bx2)) + min(max(ax1, ax2), max(bx1, bx2)))
+                    hits.append((n1, n2, cx, ay1))
+            elif v1 and v2 and abs(ax1 - bx1) < tol and n1 != n2:
+                ov = min(max(ay1, ay2), max(by1, by2)) - max(min(ay1, ay2), min(by1, by2))
+                if ov > tol * 2:
+                    cy = 0.5 * (max(min(ay1, ay2), min(by1, by2)) + min(max(ay1, ay2), max(by1, by2)))
+                    hits.append((n1, n2, ax1, cy))
+    return hits
 
 
 class ScxDrawingBuilder:

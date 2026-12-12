@@ -4,6 +4,15 @@
 
 ---
 
+## [v3.0.1] - 2026-12-12
+
+- **补全跨 Agent 防迷路安装、复用与原地更新 SOP（基于豆包桌面端实测反馈）**：
+  - 在 `SKILL.md`、分发仓 `README.md`、`AGENTS.md` / `CLAUDE.md` 明确写入：
+    1. **先查后装、严禁重复克隆**：检测本机是否已有 `~/rigvon-cad-automation` 或已安装 Skill，已有就直接用，不再乱克隆第二份；
+    2. **强制固定永久安装目录 `~/rigvon-cad-automation`**：严禁克隆进 `~/Doubao/chats/...` 或 `/tmp/...` 临时对话目录导致删对话失效；
+    3. **明确原地版本更新流程**：给出可一键复制发给 AI 的原地更新提示词与 `cd ~/rigvon-cad-automation && git pull --ff-only && ./setup.sh` 命令；
+    4. **终端直跑免卡原生 MCP**：明确告知豆包等无自动 MCP 配置文件的客户端可直接跑 5 步命令行脚本驱动 AutoCAD。
+
 ## [v3.0] - 2026-12-12
 
 - **研发库与同事分发库彻底分离**：

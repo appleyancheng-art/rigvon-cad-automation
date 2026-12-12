@@ -3,7 +3,7 @@ name: rigvon-cad-drawing
 description: 按照“睿光智能”绘图规范（沈晨笑标准版 v3.0）在 Mac 版 AutoCAD 2024/2025/2026 中自动生成可编辑 CAD 施工对接图（DWG + ISO A3 PDF）。当用户要求绘制或修改睿光智能 KNX/DALI/灯光/窗帘/电箱/插座/施工对接图、使用睿光 CAD 模板出图、批量生成模块排布图、设备系统图或平面布线图时必须使用本技能，并严格走配置驱动通用引擎与三门禁自动质检。
 ---
 
-# 睿光智能 CAD 施工对接图 Skill（沈晨笑标准版 v3.0 — 通用分发生产版）
+# 睿光智能 CAD 施工对接图 Skill（沈晨笑标准版 v3.0.1 — 通用分发生产版）
 
 > **更新日期**：`2026-12-12` ｜ **仓库根目录**：`<REPO_DIR>`（由 `./setup.sh` 自动绑定本机路径）
 
@@ -11,8 +11,12 @@ description: 按照“睿光智能”绘图规范（沈晨笑标准版 v3.0）�
 
 ## ⚠️ 最高优先级红线（任何 AI Agent 严禁违反）
 
-无论你是 **Codex、Antigravity、Claude Code、Cursor 还是豆包/Trae 等助手**，接到新项目画图任务时，以下 5 条为绝对红线：
+无论你是 **Codex、Antigravity、Claude Code、Cursor 还是豆包/Trae 等助手**，接到安装、更新或画图任务时，以下规则为绝对红线：
 
+0. **先查后装、严禁重复克隆、终端直跑不卡原生 MCP**：
+   - **日常画图直接用本机已装好的 `<REPO_DIR>`**：只要你已经读到本 `SKILL.md`，说明本机已经安装完毕！**严禁**再次 `git clone` 新副本，**严禁**克隆进 `~/Doubao/chats/...` 或 `/tmp/...` 等临时对话目录（新电脑首次安装必须固定克隆到 `~/rigvon-cad-automation`）。
+   - **版本更新必须原地升级**：收到“更新到最新版”指令时，直接进入已存在的 `<REPO_DIR>` 执行 `git pull --ff-only && ./setup.sh` 并核对 `CHANGELOG.md` 最新日期，严禁再克隆一份覆盖。
+   - **豆包等无原生 MCP 配置文件的客户端可直接终端出图**：核心 5 步脚本（`engine/extract_orig_dwg.py`、`engine/scx_project_runner.py`、`engine/qa_render.py`）通过命令行直接驱动 AutoCAD，**无需**等待客户端手动配好对话内原生 MCP 工具即可立即按 5 步流程画图。
 1. **严禁手搓画图**：**绝对禁止**在空白图或客户原始 `.dwg` 里直接用 `LINE`/`CIRCLE`/`RECTANGLE` 或 `autocad_draw` 手画图框、标题栏、图例、机柜模块或设备图标！必须基于内置 39 块的母版 `<REPO_DIR>/templates/rigvon_scx_standard.dwg`，通过统一引擎 `<REPO_DIR>/engine/scx_project_runner.py`（或 `engine/scx_builder.py` 的 `ScxDrawingBuilder`）生成全套图纸。
 2. **严禁盲猜坐标**：拿到客户原始装修 `.dwg` 后，**必须先运行 `engine/extract_orig_dwg.py`** 导出带 500/1000mm 坐标标尺的 `plan_grid.png` / `ceil_grid.png`，用读图工具看清真实坐标后再填 `project_spec.json`。
 3. **严禁跳过三门禁离线预演**：向 AutoCAD 写入前，**必须先运行 `scx_project_runner.py --spec <spec.json> --preview-only`**，确保三项自动化几何质检门禁全部为 **`0 / 0 / 0`**（零交叉、线段与非终点设备零重叠、全图端点实测边框偏差 `<=4mm`），并目视检查 `preview_P003..P006.png`。

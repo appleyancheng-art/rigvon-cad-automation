@@ -1,6 +1,6 @@
 # 睿光智能 CAD 施工对接图自动化（内部标准分发版）
 
-> **当前标准版本**：**沈晨笑标准版 v3.0** ｜ **最近更新日期**：**`2026-12-12`** ｜ **完整变更**：[CHANGELOG.md](CHANGELOG.md)
+> **当前标准版本**：**沈晨笑标准版 v3.0.1** ｜ **最近更新日期**：**`2026-12-12`** ｜ **完整变更**：[CHANGELOG.md](CHANGELOG.md)
 
 一套开箱即用的 **Mac 版 AutoCAD（2024/2025/2026）+ AutoLISP MCP + 39 块合一母版 + 配置驱动通用出图引擎**，支持 **Codex、Antigravity、Claude Code、Cursor、豆包/Trae 等任意 AI 助手**按睿光智能「沈晨笑标准版」规范全自动生成可编辑施工对接图（`.dwg` + 带书签合并 ISO A3 `.pdf`）。
 
@@ -10,36 +10,61 @@
 
 | 更新日期 | 版本 | 主要更新内容 |
 | :--- | :---: | :--- |
-| **`2026-12-12`** | **`v3.0`** | **分发版与研发源仓库（`-Source`）彻底分离**；39 块合一零缺陷母版开箱即用 + 39 块可视化图鉴；新增通用客户原图提取器 `extract_orig_dwg.py`（带 500/1000mm 坐标网格图）与配置驱动出图器 `scx_project_runner.py`；MCP 根治豆包/搜狗等中文输入法吞字符与中文用户名兼容问题；`setup.sh` 支持跨 Agent 一键安装、自动写入 Codex MCP 与 `--doctor` 体检 |
+| **`2026-12-12`** | **`v3.0.1`** | **明确首次安装 / 日常直接复用 / 原地版本更新三套标准 SOP**：强制固定克隆至永久目录 `~/rigvon-cad-automation`（禁入临时对话目录）、先查已装禁止重复克隆、明确豆包等客户端可直接终端运行 5 步脚本无需强依赖原生 MCP、给出同事一键原地更新指令 |
+| **2026-12-12** | **v3.0** | **分发版与研发源仓库（`-Source`）彻底分离**；39 块合一零缺陷母版开箱即用 + 39 块可视化图鉴；新增通用客户原图提取器 `extract_orig_dwg.py`（带 500/1000mm 坐标网格图）与配置驱动出图器 `scx_project_runner.py`；MCP 根治豆包/搜狗等中文输入法吞字符与中文用户名兼容问题；`setup.sh` 支持跨 Agent 一键安装、自动写入 Codex MCP 与 `--doctor` 体检 |
 | **2026-12-12** | **v2.3** | 新增线与非目标设备避障门禁（`find_wire_device_overlaps`）与端点贴合门禁（`find_endpoint_gaps`）；实测全部图块真实边界实现 0.00mm 贴边；修复 P004 橙线压 `K3` 顶边并消除 P003 机箱周边跨系统交叉 |
 | **2026-12-12** | **v2.2** | 新增零交叉门禁（`find_ortho_crossings`）；灰阶底图注入 `0.05mm` 极细 PDF 线宽；强制 `METALMODE = 1` 根治缩放汉字乱码 |
 | **2026-12-12** | **v2.1** | 沉淀多轮人工审核红线（P002 DALI 单黑等宽 `cw=18.0`、P003 独立星型+无字密虚线、P005 真 Offset 平行双线、P006 天蓝独立回路+`SCX_LED_START_DOT`）；新增 `AutoCAD视口守护.app` |
 
 ---
 
-## 一键安装 / 更新（任意 Mac 电脑 2 步完成）
+## 一、首次安装（新电脑只做一次，固定目录防丢失）
 
-### 方式 A：直接让你的 AI 助手（Codex / Antigravity / Claude / 豆包等）安装
-直接把下面这段话发给 AI：
-> 请从 `https://github.com/appleyancheng-art/rigvon-cad-automation` 克隆（或 `git pull` 更新）仓库到本地，执行 `./setup.sh` 完成 `rigvon-cad-drawing` Skill、8 种自定义线型、`autocad` MCP 自动配置与 `--doctor` 健康体检。
+> ⚠️ **先确认本机是否已装过**：如果本机已经装过 `rigvon-cad-drawing` Skill（或已存在 `~/rigvon-cad-automation`），**不要重新克隆！** 直接看下方「二、日常画图」或「三、版本更新」。
 
-### 方式 B：终端 2 行安装 / 更新
+### 方式 A：直接让 AI 助手（Codex / Antigravity / Claude / 豆包等）首次安装
+直接复制下面这段话发给 AI（注意已写死永久路径 `~/rigvon-cad-automation`，防止 AI 克隆到临时聊天目录）：
+> 先检查本机是否已有 `~/rigvon-cad-automation` 或已安装的 `rigvon-cad-drawing` Skill；若尚未安装，请将 `https://github.com/appleyancheng-art/rigvon-cad-automation` 克隆到固定永久目录 `~/rigvon-cad-automation`（严禁克隆到 chats 或 /tmp 临时目录），然后进入该目录执行 `./setup.sh` 完成 Skill、8 种自定义线型、`autocad` MCP 配置与 `--doctor` 体检。
+
+### 方式 B：终端 2 行首次安装
 ```bash
-git clone https://github.com/appleyancheng-art/rigvon-cad-automation.git
-cd rigvon-cad-automation && chmod +x setup.sh && ./setup.sh
+git clone https://github.com/appleyancheng-art/rigvon-cad-automation.git ~/rigvon-cad-automation
+cd ~/rigvon-cad-automation && chmod +x setup.sh && ./setup.sh
 ```
-> 已安装过的电脑，后续升级只需在仓库目录执行：`git pull && ./setup.sh`
 
 `./setup.sh` 会自动完成：
-1. 将 `rigvon-cad-drawing` Skill（含强约束 5 步剧本 + 39 块可视化图鉴）同步至本机 Antigravity（`~/.gemini/config/skills/`）、Codex（`~/.codex/skills/`）、通用 Agent（`~/.agents/skills/`）、Claude Code 与 Cursor；
+1. 将 `rigvon-cad-drawing` Skill（含强约束 5 步剧本 + 39 块可视化图鉴）同步至本机 Antigravity（`~/.gemini/config/skills/`）、Codex（`~/.codex/skills/`）、通用 Agent / 豆包（`~/.agents/skills/`）、Claude Code 与 Cursor；
 2. 校验 `uv` 与 Python 依赖，自动检测本机 AutoCAD 2024/2025/2026 版本；
 3. 自动将 8 种自定义线型写入本机 AutoCAD `acadiso.lin`（保留 `.rigvon_bak` 备份）；
 4. 自动向 `~/.codex/config.toml` 追加 `[mcp_servers.autocad]`（保留 `.rigvon_bak` 备份）并输出 Antigravity MCP 配置片段；
 5. 自动运行 `--doctor` 体检并执行 1 秒离线三门禁自检（`0 交叉 / 0 压设备 / 0 端点缝隙`）。
 
-> **安装后必做 2 件事**：
+> **安装后 3 个关键说明**：
 > 1. **重启 Codex / Antigravity / Claude Code** 让新安装的 Skill 与 MCP 生效；
-> 2. 在 macOS「系统设置 → 隐私与安全性 → 辅助功能」中勾选你的 AI 客户端与终端；若在 macOS 26/27 下遇到 AutoCAD 拉大/全屏右侧出现灰块，运行 `bash tools/autocad_viewport_guard/install.sh` 启用原生视口守护（保持 `METALMODE = 1`）。
+> 2. 在 macOS「系统设置 → 隐私与安全性 → 辅助功能」中勾选你的 AI 客户端与终端；若在 macOS 26/27 下遇到 AutoCAD 拉大/全屏右侧出现灰块，运行 `bash ~/rigvon-cad-automation/tools/autocad_viewport_guard/install.sh` 启用原生视口守护（保持 `METALMODE = 1`）；
+> 3. **关于豆包等没有自动配置文件的客户端**：核心 5 步出图脚本（`engine/extract_orig_dwg.py`、`engine/scx_project_runner.py`、`engine/qa_render.py`）通过命令行直接驱动 AutoCAD，**即使没有在豆包界面里手动加原生 MCP，也已经可以直接按 Skill 5 步出图**；如需对话内原生工具，再在客户端「设置 → MCP」里添加即可。
+
+---
+
+## 二、日常画图（装过一次就一直直接用，不要重装）
+
+电脑上装过一次后，以后每次画新项目只需把「客户原始装修 `.dwg` + 方案 PDF」发给 AI，并说：
+> 请直接使用本机已安装的 `rigvon-cad-drawing` Skill（不要重新克隆仓库），严格按 5 步命令行流程和三门禁质检帮我生成沈晨笑标准版施工图和合并 A3 PDF。
+
+---
+
+## 三、版本更新（仓库有新日期更新时，原地升级！）
+
+当你在本页面顶部看到新的**更新日期 / 版本号**，需要同步升级本地 Skill、母版与脚本时，**不要重新克隆新文件夹**，按下面任一方式原地升级：
+
+### 方式 A：直接让 AI 助手帮你在原地更新
+> 请不要重新克隆仓库。先查找本机已安装的 `rigvon-cad-automation` 目录（默认 `~/rigvon-cad-automation`，或查看已装 `rigvon-cad-drawing/SKILL.md` 中的仓库路径），进入该目录执行 `git pull --ff-only && ./setup.sh`，跑完 `--doctor` 体检后向我汇报当前最新的版本号与更新日期。
+
+### 方式 B：终端 1 行原地更新
+```bash
+cd ~/rigvon-cad-automation && git pull --ff-only && ./setup.sh
+```
+> 注：更新后如果 `CHANGELOG.md` 提示 `autocad-mac-mcp` 或 Skill 有变更，重启一次 AI 客户端即可生效。研发主力机（已使用 `-Source` 私有仓）请直接在研发目录内同步，不要重复克隆本公开分发仓覆盖。
 
 ---
 

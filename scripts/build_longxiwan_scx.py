@@ -48,7 +48,9 @@ from scx_builder import (  # noqa: E402
     SHEET_PITCH_X,
     SHEET_W,
     ScxDrawingBuilder,
+    find_endpoint_gaps,
     find_ortho_crossings,
+    find_wire_device_overlaps,
     offset_ortho_polyline,
     route_edge_to_edge,
     simplify_ortho_polyline,
@@ -130,16 +132,19 @@ AC_HATCHES = {
     "K4": (6794.8, 1680.0),      # 南次卧 (南次卧 + 玄关, 右移贴外侧检修位)
 }
 
-# Symbol half-extents in plan-relative mm (for clean border-stop trimming — zero icon piercing!)
-BOX_SMART = (445.0, 195.0)
-BOX_WEAK = (130.0, 280.0)
-BOX_POWER = (140.0, 305.0)
-BOX_HATCH = (205.0, 205.0)
-BOX_PANEL4 = (140.0, 140.0)
-BOX_PANEL8 = (165.0, 128.0)
-BOX_PANEL8_V = (128.0, 165.0)
-BOX_SENSOR = (138.0, 138.0)
-BOX_CURTAIN = (275.0, 62.0)
+# Exact symbol outer-border half-extents in plan-relative mm: (left, bottom, right, top) = local * sx / PLAN_S - 1.5mm
+# Measured directly from AutoCAD BLOCK geometry so wires sit 0.00mm FLUSH on every visual border even at 1000x zoom!
+BOX_SMART = (448.5, 195.8, 448.5, 182.0)        # SCX_SMART_BOX sx=0.88: local [-490.7..490.7, -215..200]
+BOX_WEAK = (119.0, 273.5, 119.0, 273.5)         # SCX_WEAK_BOX sx=0.88 rot=90: local [-300..300, -131.4..131.4]
+BOX_POWER = (119.5, 295.5, 128.5, 295.5)        # SCX_POWER_BOX sx=0.95 rot=90: local [-300..300, -131.4..122.3]
+BOX_HATCH = (193.5, 193.5, 193.5, 193.5)        # SCX_AC_HATCH sx=0.95: outer grey +-197.9, inner red +-193.0
+BOX_PANEL4 = (126.5, 126.5, 126.5, 126.5)       # SCX_KNX_PANEL sx=2.05: local +-60
+BOX_PANEL8 = (152.5, 114.0, 152.5, 114.0)       # SCX_KNX_PANEL_8 sx=1.85: local +-80 x +-60
+BOX_PANEL8_V = (114.0, 152.5, 114.0, 152.5)     # SCX_KNX_PANEL_8 sx=1.85 rot=+-90
+BOX_SENSOR = (146.5, 146.5, 146.5, 146.5)       # SCX_PRESENCE_SENSOR sx=0.95: circle R=150.1 -> 148.5 plan mm
+BOX_CURTAIN_OPEN = (260.5, 24.8, 258.5, 24.8)   # SCX_OPEN_CURTAIN_MOTOR sx=1.05: body [-240..238, -24..24]
+BOX_CURTAIN_ROLLER = (266.0, 24.8, 252.0, 24.8) # SCX_ROLLER_MOTOR sx=1.05: body [-245..232, -24..24]
+BOX_CURTAIN = BOX_CURTAIN_OPEN
 
 # Exact 7 curtain motor endpoints from Proposal P24/P21 (3 open + 4 roller, all KNX-controlled)
 CURTAIN_MOTORS = [
@@ -391,11 +396,11 @@ def build_p005_zone_chains(plan: eng.ExtractedPlan) -> list[tuple[list[tuple[flo
         # Going WEST, -75 offsets blue NORTH (+Y) -> completely clear of Guest Bath below!
         pairs.append(_make_pair(poly_std, k3, offset_dist=-75.0))
     if k3_gbath:
-        # Exit K3 WEST-LOWER edge at Y = k3[1] - 135 (stays strictly on K3 left edge, NEVER touches K3 bottom!)
+        # Exit K3 WEST-LOWER edge at Y = k3[1] - 90 (orange=-310, blue=-385: BOTH strictly inside K3 straight left red border [-393..-47]!)
         ordered_gb = sorted(k3_gbath, key=lambda p: (-p[1], -p[0]))
-        gb_y = k3[1] - 135.0
+        gb_y = k3[1] - 90.0
         gb_chain = [(k3[0], gb_y), (ordered_gb[0][0], gb_y)] + _nn_ortho_chain(ordered_gb[0], ordered_gb[1:])
-        # Going WEST, +75 offsets blue SOUTH (-Y) -> completely clear of Study above!
+        # Going WEST, +75 offsets blue SOUTH (-Y) -> completely clear of Study above AND Dining below!
         pairs.append(_make_pair(gb_chain, k3, offset_dist=75.0))
     if k3_dining:
         # Exit K3 SOUTH edge straight down -> clockwise perimeter around Dining + North Balcony (NO chandelier!)
@@ -460,8 +465,8 @@ def build_p003_routes(plan: eng.ExtractedPlan) -> dict[str, list[list[tuple[floa
       3. KNX:  26 hand-in-hand point-to-point orthogonal segments stopping cleanly at every symbol border!
                (iPad EXCLUDED from KNX bus!)
     """
-    # 1. CAT6 from WeakBox R (-580, 2650) cleanly down to Y=1480 -> right -> SmartBox top border (0.0mm flush!)
-    cat6_raw = [WEAK_BOX, (-580.0, 1480.0), (4680.0, 1480.0), SMART_BOX]
+    # 1. CAT6 from WeakBox R (-580, 2650) cleanly down to Y=1000 -> straight right into SmartBox LEFT border (0 crossings with KNX/DALI!)
+    cat6_raw = [WEAK_BOX, (-580.0, 1000.0), (SMART_BOX[0], 1000.0)]
     cat6_routes = [
         trim_polyline_endpoints(cat6_raw, start_half=BOX_WEAK, end_half=BOX_SMART, margin=0.0, start_center=WEAK_BOX, end_center=SMART_BOX)
     ]
@@ -529,20 +534,20 @@ def build_p003_routes(plan: eng.ExtractedPlan) -> dict[str, list[list[tuple[floa
     m_din_r = (3150.0, -5980.0)
 
     eib_routes = [
-        # --- East Branch (SmartBox -> South Bed -> East Balcony Curtains) ---
+        # --- East Branch (SmartBox -> South Bed Door RIGHT, SmartBox -> South Bed Low STRAIGHT UP -> Hi -> Curtains: ZERO crossing with DALI_K4 or CAT6!) ---
         route_edge_to_edge(SMART_BOX, p_sbed_door, BOX_SMART, b_sbed_door, horiz_first=True),
-        route_edge_to_edge(p_sbed_door, p_sbed_low, b_sbed_door, b_sbed_low, horiz_first=False),
+        trim_polyline_endpoints([(p_sbed_low[0], SMART_BOX[1]), p_sbed_low], start_half=BOX_SMART, end_half=b_sbed_low, margin=0.0, start_center=SMART_BOX, end_center=p_sbed_low),
         route_edge_to_edge(p_sbed_low, p_sbed_hi, b_sbed_low, b_sbed_hi, horiz_first=False),
-        route_edge_to_edge(p_sbed_hi, m_sbed, b_sbed_hi, BOX_CURTAIN, horiz_first=False),
-        route_edge_to_edge(p_sbed_hi, m_liv, b_sbed_hi, BOX_CURTAIN, horiz_first=True),
+        route_edge_to_edge(p_sbed_hi, m_sbed, b_sbed_hi, BOX_CURTAIN_ROLLER, horiz_first=False),
+        route_edge_to_edge(p_sbed_hi, m_liv, b_sbed_hi, BOX_CURTAIN_OPEN, horiz_first=True),
 
-        # --- Main Hand-in-Hand Loop (SmartBox -> Entrance -> Dining -> North Balcony -> GuestBath -> Study -> NorthBed -> MasterBath -> MasterBed -> Master Curtains) ---
-        route_edge_to_edge(SMART_BOX, s_ent, BOX_SMART, BOX_SENSOR, horiz_first=False),
+        # --- Main Hand-in-Hand Loop (exits SmartBox BOTTOM-RIGHT at X=5020 clear of DALI_K2 at X=4830!) ---
+        trim_polyline_endpoints([(SMART_BOX[0] + 340.0, SMART_BOX[1]), (SMART_BOX[0] + 340.0, s_ent[1]), s_ent], start_half=BOX_SMART, end_half=BOX_SENSOR, margin=0.0, start_center=SMART_BOX, end_center=s_ent),
         route_edge_to_edge(s_ent, p_ent, BOX_SENSOR, b_ent, horiz_first=False),
         route_edge_to_edge(p_ent, s_din, b_ent, BOX_SENSOR, via_x=3850.0),
         route_edge_to_edge(s_din, p_din, BOX_SENSOR, b_din, horiz_first=False),
-        route_edge_to_edge(p_din, m_din_l, b_din, BOX_CURTAIN, horiz_first=False),
-        route_edge_to_edge(m_din_l, m_din_r, BOX_CURTAIN, BOX_CURTAIN, horiz_first=True),
+        route_edge_to_edge(p_din, m_din_l, b_din, BOX_CURTAIN_ROLLER, horiz_first=False),
+        route_edge_to_edge(m_din_l, m_din_r, BOX_CURTAIN_ROLLER, BOX_CURTAIN_ROLLER, horiz_first=True),
         route_edge_to_edge(p_din, s_gbath_wet, b_din, BOX_SENSOR, horiz_first=True),
         route_edge_to_edge(s_gbath_wet, s_gbath_dry, BOX_SENSOR, BOX_SENSOR, horiz_first=False),
         route_edge_to_edge(s_gbath_dry, p_gbath, BOX_SENSOR, b_gbath, horiz_first=False),
@@ -550,14 +555,14 @@ def build_p003_routes(plan: eng.ExtractedPlan) -> dict[str, list[list[tuple[floa
         route_edge_to_edge(p_gbath, s_corridor, b_gbath, BOX_SENSOR, horiz_first=False),
         route_edge_to_edge(s_corridor, p_nbed_door, BOX_SENSOR, b_nbed_door, horiz_first=False),
         route_edge_to_edge(p_nbed_door, p_nbed_bed, b_nbed_door, b_nbed_bed, horiz_first=False),
-        route_edge_to_edge(p_nbed_bed, m_nbed, b_nbed_bed, BOX_CURTAIN, horiz_first=False),
+        route_edge_to_edge(p_nbed_bed, m_nbed, b_nbed_bed, BOX_CURTAIN_ROLLER, horiz_first=False),
         route_edge_to_edge(p_nbed_bed, s_mbath, b_nbed_bed, BOX_SENSOR, horiz_first=True),
         route_edge_to_edge(s_mbath, p_mbath, BOX_SENSOR, b_mbath, horiz_first=True),
         route_edge_to_edge(p_mbath, p_mbed_low, b_mbath, b_mbed_low, horiz_first=False),
         route_edge_to_edge(p_mbed_low, p_mbed_door, b_mbed_low, b_mbed_door, horiz_first=True),
         route_edge_to_edge(p_mbed_low, p_mbed_hi, b_mbed_low, b_mbed_hi, horiz_first=False),
-        route_edge_to_edge(p_mbed_hi, m_mbed_1, b_mbed_hi, BOX_CURTAIN, horiz_first=False),
-        route_edge_to_edge(m_mbed_1, m_mbed_2, BOX_CURTAIN, BOX_CURTAIN, horiz_first=False),
+        route_edge_to_edge(p_mbed_hi, m_mbed_1, b_mbed_hi, BOX_CURTAIN_OPEN, horiz_first=False),
+        route_edge_to_edge(m_mbed_1, m_mbed_2, BOX_CURTAIN_OPEN, BOX_CURTAIN_OPEN, horiz_first=False),
     ]
 
     return {"cat6": cat6_routes, "dali": dali_routes, "eib": eib_routes}
@@ -570,12 +575,15 @@ def build_p004_power_routes() -> tuple[list[tuple[float, float]], list[list[tupl
         bvr4_raw, start_half=BOX_POWER, end_half=BOX_SMART, margin=0.0, start_center=POWER_BOX, end_center=SMART_BOX
     )
 
-    # Planar ZERO-CROSSING fanout order: left-most X (-250) -> TOP lane (K1 +230), mid (-20) -> mid (K2 -20), right (+210) -> bottom (K3 -220)!
+    # Planar ZERO-CROSSING & ZERO-DEVICE-OVERLAP fanout order:
+    #   Left-most X (-250) -> TOP lane (K1 Y=+230.2)
+    #   Middle X (-20)     -> MID lane (K2 Y=+95.0, strictly +117mm clear ABOVE K3 top edge Y=-22.1!)
+    #   Right-most X (+210)-> BOTTOM lane (K3 Y=-220.0)
     k1, k2, k3, k4 = AC_HATCHES["K1"], AC_HATCHES["K2"], AC_HATCHES["K3"], AC_HATCHES["K4"]
     feeder_specs = [
         ([(SMART_BOX[0], SMART_BOX[1]), (SMART_BOX[0], k4[1]), k4], SMART_BOX, k4),
         ([(SMART_BOX[0] - 250.0, SMART_BOX[1]), (SMART_BOX[0] - 250.0, k1[1]), k1], SMART_BOX, k1),
-        ([(SMART_BOX[0] - 20.0, SMART_BOX[1]), (SMART_BOX[0] - 20.0, -20.0), (k2[0], -20.0), k2], SMART_BOX, k2),
+        ([(SMART_BOX[0] - 20.0, SMART_BOX[1]), (SMART_BOX[0] - 20.0, 95.0), (k2[0], 95.0), k2], SMART_BOX, k2),
         ([(SMART_BOX[0] + 210.0, SMART_BOX[1]), (SMART_BOX[0] + 210.0, k3[1]), k3], SMART_BOX, k3),
     ]
     feeders = [
@@ -664,19 +672,19 @@ def draw_p002_system_diagram(b: ScxDrawingBuilder, ox: float) -> None:
     b.place_block("SCX_MOD_BREAKER_MAIN", ox + 5550.0, 13700.0, sx=1.0, layer="SCX-设备-智能点位")
     b.add_mtext("SCX-图例与文字", ox + 6420.0, 13700.0, "照明总开", height=205.0, attach=4, color=7)
 
-    # Strong Box -> 2P Breaker (BVR 2*4: Blue N + Red L)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 2450.0, 15980.0), (ox + 2450.0, 12280.0)], color=5, const_width=24.0)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 3050.0, 15980.0), (ox + 3050.0, 12280.0)], color=1, const_width=24.0)
+    # Strong Box -> 2P Breaker (BVR 2*4: Blue N + Red L — 0.0mm flush to SCX_POWER_BOX bottom 15992.8 & 2P_VIGI top 12268.2!)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 2450.0, 15994.0), (ox + 2450.0, 12267.0)], color=5, const_width=24.0)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 3050.0, 15994.0), (ox + 3050.0, 12267.0)], color=1, const_width=24.0)
     b.add_mtext("SCX-图例与文字", ox + 2280.0, 14350.0, "BVR 1*4 零线", height=185.0, attach=6, color=5)
     b.add_mtext("SCX-图例与文字", ox + 3200.0, 14350.0, "BVR 1*4 火线", height=185.0, attach=4, color=1)
 
-    # 2P Breaker -> Main Switch (2.5mm^2 N & L)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 2450.0, 10420.0), (ox + 2450.0, 9150.0), (ox + 4450.0, 9150.0), (ox + 4450.0, 15600.0), (ox + 5350.0, 15600.0), (ox + 5350.0, 14630.0)], color=5, const_width=W_MAIN)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 3050.0, 10420.0), (ox + 3050.0, 9600.0), (ox + 4850.0, 9600.0), (ox + 4850.0, 15250.0), (ox + 5750.0, 15250.0), (ox + 5750.0, 14630.0)], color=1, const_width=W_MAIN)
+    # 2P Breaker -> Main Switch (2.5mm^2 N & L — 0.0mm flush to 2P_VIGI bottom 10431.8 & MainBreaker top 14628.5!)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 2450.0, 10433.0), (ox + 2450.0, 9150.0), (ox + 4450.0, 9150.0), (ox + 4450.0, 15600.0), (ox + 5350.0, 15600.0), (ox + 5350.0, 14627.0)], color=5, const_width=W_MAIN)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 3050.0, 10433.0), (ox + 3050.0, 9600.0), (ox + 4850.0, 9600.0), (ox + 4850.0, 15250.0), (ox + 5750.0, 15250.0), (ox + 5750.0, 14627.0)], color=1, const_width=W_MAIN)
 
-    # Main Switch -> Top-Right Box 1 (via AC Hatch K1-K4)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 5350.0, 15600.0), (ox + 11500.0, 15600.0), (ox + 11500.0, 14100.0), (ox + 13150.0, 14100.0)], color=5, const_width=W_MAIN)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 5750.0, 15250.0), (ox + 11100.0, 15250.0), (ox + 11100.0, 13750.0), (ox + 13150.0, 13750.0)], color=1, const_width=W_MAIN)
+    # Main Switch -> Top-Right Box 1 (via AC Hatch K1-K4 — 0.0mm flush to SCX_AC_HATCH left edge 13180.0!)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 5350.0, 15600.0), (ox + 11500.0, 15600.0), (ox + 11500.0, 14100.0), (ox + 13185.0, 14100.0)], color=5, const_width=W_MAIN)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 5750.0, 15250.0), (ox + 11100.0, 15250.0), (ox + 11100.0, 13750.0), (ox + 13185.0, 13750.0)], color=1, const_width=W_MAIN)
     b.add_mtext("SCX-图例与文字", ox + 8450.0, 15920.0, "BV 1*2.5平方 零线", height=190.0, attach=5, color=5)
     b.add_mtext("SCX-图例与文字", ox + 8450.0, 14920.0, "BV 1*2.5平方 火线", height=190.0, attach=5, color=1)
 
@@ -687,13 +695,13 @@ def draw_p002_system_diagram(b: ScxDrawingBuilder, ox: float) -> None:
     # --- GREEN BOX 1: DALI-2 调光照明与吊顶灯带 (Top Right) ---
     b.add_lwpoly("SCX-图例与文字", [(ox + 15700.0, 12800.0), (ox + 22950.0, 12800.0), (ox + 22950.0, 16250.0), (ox + 15700.0, 16250.0)], closed=True, color=3, const_width=W_WIRE)
     b.add_mtext("SCX-图例与文字", ox + 15900.0, 15980.0, "DALI-2 双色温调光（射灯48 / 格栅3 / 吊顶灯带20驱）", height=175.0, attach=1, color=3, bold=True)
-    # 1*1.5 N/L from K -> Box 1 (ends EXACTLY at rightmost drop — zero dangling tail!)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 13950.0, 14100.0), (ox + 22005.0, 14100.0)], color=5, const_width=W_WIRE)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 13950.0, 13750.0), (ox + 22100.0, 13750.0)], color=1, const_width=W_WIRE)
+    # 1*1.5 N/L from K right edge 13920.0 -> Box 1 (solid square miter end at rightmost drop + W_WIRE/2!)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 13915.0, 14100.0), (ox + 22014.0, 14100.0)], color=5, const_width=W_WIRE)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 13915.0, 13750.0), (ox + 22109.0, 13750.0)], color=1, const_width=W_WIRE)
     b.add_mtext("SCX-图例与文字", ox + 14820.0, 14420.0, "BV 1*1.5 零", height=160.0, attach=5, color=5)
     b.add_mtext("SCX-图例与文字", ox + 14820.0, 13450.0, "BV 1*1.5 火", height=160.0, attach=5, color=1)
-    # DALI BUS 1 (SINGLE pure black line col=7, UNIFIED const_width=18.0, exact end at rightmost drop!)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 9850.0, 6250.0), (ox + 9850.0, 13200.0), (ox + 22195.0, 13200.0)], color=7, const_width=W_WIRE)
+    # DALI BUS 1 (SINGLE pure black line col=7, UNIFIED const_width=18.0, solid square corner end!)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 9850.0, 6250.0), (ox + 9850.0, 13200.0), (ox + 22204.0, 13200.0)], color=7, const_width=W_WIRE)
     b.add_mtext("SCX-图例与文字", ox + 9450.0, 11400.0, "DALI总线1\\PRVVP 2*0.75屏蔽线", height=180.0, attach=6, color=170)
     # 4 representative DALI fixtures inside Box 1 — EXACT circle-chord touch (0.0mm air gap!)
     cy1, r_cir = 14880.0, 340.0
@@ -708,12 +716,12 @@ def draw_p002_system_diagram(b: ScxDrawingBuilder, ox: float) -> None:
     # --- GREEN BOX 2: 木作灯带 + 雷特 DR 开闭控制 (Middle Right) ---
     b.add_lwpoly("SCX-图例与文字", [(ox + 15700.0, 8850.0), (ox + 22950.0, 8850.0), (ox + 22950.0, 12150.0), (ox + 15700.0, 12150.0)], closed=True, color=3, const_width=W_WIRE)
     b.add_mtext("SCX-图例与文字", ox + 15900.0, 11880.0, "木作柜体调光灯带（驱动×21）& 雷特DR开闭模块（×2）", height=175.0, attach=1, color=3, bold=True)
-    # DALI BUS 2 (SINGLE pure black line col=7, UNIFIED const_width=18.0, exact end at 21860!)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 11800.0, 6250.0), (ox + 11800.0, 9350.0), (ox + 21860.0, 9350.0)], color=7, const_width=W_WIRE)
+    # DALI BUS 2 (SINGLE pure black line col=7, UNIFIED const_width=18.0, solid square end at 21869!)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 11800.0, 6250.0), (ox + 11800.0, 9350.0), (ox + 21869.0, 9350.0)], color=7, const_width=W_WIRE)
     b.add_mtext("SCX-图例与文字", ox + 12050.0, 8950.0, "DALI总线2\\PRVVP 2*0.75屏蔽线", height=175.0, attach=1, color=170)
-    # 220V branch to Box 2 (exact ends at 21660 / 21750!)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 11500.0, 14100.0), (ox + 11500.0, 10150.0), (ox + 21660.0, 10150.0)], color=5, const_width=W_WIRE)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 11100.0, 13750.0), (ox + 11100.0, 9850.0), (ox + 21750.0, 9850.0)], color=1, const_width=W_WIRE)
+    # 220V branch to Box 2 (solid square ends at 21669 / 21759!)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 11500.0, 14100.0), (ox + 11500.0, 10150.0), (ox + 21669.0, 10150.0)], color=5, const_width=W_WIRE)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 11100.0, 13750.0), (ox + 11100.0, 9850.0), (ox + 21759.0, 9850.0)], color=1, const_width=W_WIRE)
     # Inside Box 2: Wood LED Drivers + Chandelier + LTECH DR Relay — EXACT chord touch (0.0mm air gap!)
     cy2 = 10950.0
     y_ch90 = cy2 - math.sqrt(r_cir**2 - 90.0**2)
@@ -741,16 +749,16 @@ def draw_p002_system_diagram(b: ScxDrawingBuilder, ox: float) -> None:
         b.add_lwpoly("SCX-图例与文字", [(ox + mx - 780.0, 4920.0), (ox + mx + 780.0, 4920.0), (ox + mx + 780.0, 6250.0), (ox + mx - 780.0, 6250.0)], closed=True, color=3, const_width=14.0)
         b.add_mtext("SCX-图例与文字", ox + mx, 5600.0, mlbl, height=150.0, attach=5, color=7, bold=True)
 
-    # 220V power from Main Switch -> Cabinet Modules (Blue N & Red L, exact flush ends!)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 5350.0, 12770.0), (ox + 5350.0, 7200.0), (ox + 13550.0, 7200.0)], color=5, const_width=W_WIRE)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 5750.0, 12770.0), (ox + 5750.0, 6950.0), (ox + 13950.0, 6950.0)], color=1, const_width=W_WIRE)
+    # 220V power from Main Switch -> Cabinet Modules (0.0mm flush to MainBreaker bottom 12771.5 & solid square ends!)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 5350.0, 12773.0), (ox + 5350.0, 7200.0), (ox + 13559.0, 7200.0)], color=5, const_width=W_WIRE)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 5750.0, 12773.0), (ox + 5750.0, 6950.0), (ox + 13959.0, 6950.0)], color=1, const_width=W_WIRE)
     for mx, _ in mods:
         b.add_lwpoly("SCX-图例与文字", [(ox + mx - 200.0, 7200.0), (ox + mx - 200.0, 6250.0)], color=5, const_width=W_WIRE)
         b.add_lwpoly("SCX-图例与文字", [(ox + mx + 200.0, 6950.0), (ox + mx + 200.0, 6250.0)], color=1, const_width=W_WIRE)
 
-    # KNX EIB Bus (Red ends EXACTLY at 21450-70=21380; Black ends EXACTLY at 21450+70=21520 — ZERO disconnection!)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 5850.0, 4920.0), (ox + 5850.0, 4150.0), (ox + 21380.0, 4150.0)], color=1, const_width=W_WIRE)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 6050.0, 4920.0), (ox + 6050.0, 3950.0), (ox + 21520.0, 3950.0)], color=7, const_width=W_WIRE)
+    # KNX EIB Bus (solid square ends at 21389 / 21529 — zero corner notch!)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 5850.0, 4920.0), (ox + 5850.0, 4150.0), (ox + 21389.0, 4150.0)], color=1, const_width=W_WIRE)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 6050.0, 4920.0), (ox + 6050.0, 3950.0), (ox + 21529.0, 3950.0)], color=7, const_width=W_WIRE)
     for mx in (9750.0, 11700.0, 13650.0):
         b.add_lwpoly("SCX-图例与文字", [(ox + mx - 80.0, 4920.0), (ox + mx - 80.0, 4150.0)], color=1, const_width=W_WIRE)
         b.add_lwpoly("SCX-图例与文字", [(ox + mx + 80.0, 4920.0), (ox + mx + 80.0, 3950.0)], color=7, const_width=W_WIRE)
@@ -765,7 +773,8 @@ def draw_p002_system_diagram(b: ScxDrawingBuilder, ox: float) -> None:
     devs_upper = [
         ("SCX_KNX_PANEL", 16850.0, 6150.0, 4.6, "4键面板×3", 5874.0),
         ("SCX_KNX_PANEL_8", 19150.0, 6150.0, 4.2, "8键面板×10", 5898.0),
-        ("SCX_PRESENCE_SENSOR", 21450.0, 6150.0, 2.2, "人在传感器×6", 5900.0),
+        # Exact circle chord at dx=+-70 for R=150.1*2.2=330.22: 6150 - sqrt(330.22^2 - 70^2) = 5827.3 -> 5829.0 flush!
+        ("SCX_PRESENCE_SENSOR", 21450.0, 6150.0, 2.2, "人在传感器×6", 5829.0),
     ]
     for blk, dx, dy, sc, lbl, y_bot in devs_upper:
         b.place_block(blk, ox + dx, dy, sx=sc, layer="SCX-设备-智能点位")
@@ -781,9 +790,9 @@ def draw_p002_system_diagram(b: ScxDrawingBuilder, ox: float) -> None:
     b.add_mtext("SCX-图例与文字", ox + roll_cx, 1680.0, "HDL卷帘电机×4", height=160.0, attach=2, color=7)
     b.add_mtext("SCX-图例与文字", ox + 19325.0, 1220.0, "KNX 智能窗帘电机（EIB总线直控 + 预留220V电源）", height=175.0, attach=5, color=3, bold=True)
 
-    # 220V trunks end EXACTLY at rightmost curtain motor drops (roll_cx - 110 / roll_cx + 110 — zero dangling tail!)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 2450.0, 9150.0), (ox + 2450.0, 1850.0), (ox + roll_cx - 110.0, 1850.0)], color=5, const_width=W_WIRE)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 3050.0, 9600.0), (ox + 3050.0, 2050.0), (ox + roll_cx + 110.0, 2050.0)], color=1, const_width=W_WIRE)
+    # 220V trunks end with solid square corners at rightmost curtain motor drops (+W_WIRE/2 = +9.0mm!)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 2450.0, 9150.0), (ox + 2450.0, 1850.0), (ox + roll_cx - 101.0, 1850.0)], color=5, const_width=W_WIRE)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 3050.0, 9600.0), (ox + 3050.0, 2050.0), (ox + roll_cx + 119.0, 2050.0)], color=1, const_width=W_WIRE)
     for mcx in (open_cx, roll_cx):
         # Top: 2x EIB bus (Black + Red) FLUSH into motor top body (mot_y + 57.0)
         b.add_lwpoly("SCX-图例与文字", [(ox + mcx - 110.0, 3950.0), (ox + mcx - 110.0, mot_y + 57.0)], color=7, const_width=W_WIRE)
@@ -881,21 +890,92 @@ def render_route_previews(plan: eng.ExtractedPlan, plan_segs, ceil_segs) -> None
         dr.rectangle([x - 20, y - 20, x + 20, y + 20], outline=(220, 0, 0), width=2)
     im.save(SCRATCH_DIR / "preview_P006.png")
 
-    # Automated geometric zero-crossing QA gate!
+    # Automated geometric QA gates: 1) Zero wire-wire crossings  2) Zero wire-device overlaps  3) Zero endpoint air gaps!
     x_p4 = find_ortho_crossings([("BVR4", bvr4)] + [(f"F{i}", fd) for i, fd in enumerate(feeders)])
+    p5_pairs = build_p005_zone_chains(plan)
     p5_named = []
-    for idx_p, (op, bp) in enumerate(build_p005_zone_chains(plan)):
+    for idx_p, (op, bp) in enumerate(p5_pairs):
         p5_named.append((f"O{idx_p}", op))
         p5_named.append((f"B{idx_p}", bp))
     x_p5 = find_ortho_crossings(p5_named)
-    x_p6 = find_ortho_crossings([(f"L{i}", lp) for i, (_, lp) in enumerate(build_p006_strip_loops(plan))])
+    p6_loops = build_p006_strip_loops(plan)
+    x_p6 = find_ortho_crossings([(f"L{i}", lp) for i, (_, lp) in enumerate(p6_loops)])
     x_p3_same = find_ortho_crossings([(f"E{i}", ep) for i, ep in enumerate(r3["eib"])])
     x_p3_dali = find_ortho_crossings([(f"D{i}", dp) for i, dp in enumerate(r3["dali"])])
     print(f"QA Crossings -> P003_KNX={len(x_p3_same)}, P003_DALI={len(x_p3_dali)}, P004={len(x_p4)}, P005={len(x_p5)}, P006={len(x_p6)}")
     for tag, xs in (("P003_KNX", x_p3_same), ("P003_DALI", x_p3_dali), ("P004", x_p4), ("P005", x_p5), ("P006", x_p6)):
-        for a, b_n, cx, cy in xs[:8]:
+        for a, b_n, cx, cy in xs[:12]:
             print(f"   [CROSS {tag}] {a} x {b_n} @ ({cx:.0f}, {cy:.0f})")
-    print(f"Saved v2.2 pre-flight previews to {SCRATCH_DIR}/preview_P003..P006.png")
+
+    # Build exact device catalogs for Wire-vs-Device overlap QA on P003, P004, P005, P006
+    hatches_devs = [(k, pt, BOX_HATCH) for k, pt in AC_HATCHES.items()]
+    p3_devs: list[tuple[str, tuple[float, float], tuple[float, ...]]] = [
+        ("SMART_BOX", SMART_BOX, BOX_SMART),
+        ("WEAK_BOX", WEAK_BOX, BOX_WEAK),
+    ] + hatches_devs
+    for i_p, p in enumerate(plan.panels):
+        is_4k = p.room in FOUR_KEY_ROOMS
+        is_v = abs(abs(p.rotation) - math.pi / 2.0) < 0.3 or abs(abs(p.rotation) - 3 * math.pi / 2.0) < 0.3
+        pbox = BOX_PANEL4 if is_4k else (BOX_PANEL8_V if is_v else BOX_PANEL8)
+        p3_devs.append((f"PANEL_{p.room}_{i_p}", (p.x, p.y), pbox))
+    for i_s, spt in enumerate(plan.sensors):
+        p3_devs.append((f"SENSOR_{i_s}", spt, BOX_SENSOR))
+    for m in CURTAIN_MOTORS:
+        cbox = BOX_CURTAIN_OPEN if m["kind"] == "open" else BOX_CURTAIN_ROLLER
+        p3_devs.append((f"CURTAIN_{m['label']}", m["pt"], cbox))
+
+    p3_all_wires = (
+        [(f"CAT6_{i}", wp) for i, wp in enumerate(r3["cat6"])]
+        + [(f"DALI_{i}", wp) for i, wp in enumerate(r3["dali"])]
+        + [(f"EIB_{i}", wp) for i, wp in enumerate(r3["eib"])]
+    )
+    p4_devs = [("POWER_BOX", POWER_BOX, BOX_POWER), ("SMART_BOX", SMART_BOX, BOX_SMART)] + hatches_devs
+    p4_wires = [("BVR4", bvr4)] + [(f"FEEDER_{i}", fd) for i, fd in enumerate(feeders)]
+    p6_devs = list(hatches_devs)
+
+    ov_p3 = find_wire_device_overlaps(p3_all_wires, p3_devs, clearance=60.0)
+    ov_p4 = find_wire_device_overlaps(p4_wires, p4_devs, clearance=60.0)
+    ov_p5 = find_wire_device_overlaps(p5_named, hatches_devs, clearance=45.0)
+    ov_p6 = find_wire_device_overlaps([(f"L{i}", lp) for i, (_, lp) in enumerate(p6_loops)], p6_devs, clearance=45.0)
+    print(f"QA Device Overlaps (clearance=60/45mm) -> P003={len(ov_p3)}, P004={len(ov_p4)}, P005={len(ov_p5)}, P006={len(ov_p6)}")
+    for tag, ovs in (("P003", ov_p3), ("P004", ov_p4), ("P005", ov_p5), ("P006", ov_p6)):
+        for wn, dn, rsn, hx, hy in ovs[:20]:
+            print(f"   [OVERLAP {tag}] {wn} vs {dn} ({rsn}) @ ({hx:.0f}, {hy:.0f})")
+
+    # Exhaustive endpoint-to-device-border gap audit across ALL sheets (P003, P004, P005, P006)!
+    def _nearest_dev_gap(pt: tuple[float, float], devs: list[tuple[str, tuple[float, float], tuple[float, ...]]]) -> tuple[str, float]:
+        from scx_builder import _pt_dist_to_rect, _unpack_box
+        best_n, best_d = "", 1e9
+        for dn, (cx, cy), dbox in devs:
+            lx, by, rx, ty = _unpack_box(dbox)
+            d = _pt_dist_to_rect(pt[0], pt[1], cx - lx, cy - by, cx + rx, cy + ty)
+            if d < best_d:
+                best_n, best_d = dn, d
+        return best_n, best_d
+
+    bad_gaps: list[tuple[str, str, str, float]] = []
+    for wn, wp in p3_all_wires:
+        for side, ep in (("start", wp[0]), ("end", wp[-1])):
+            dn, d = _nearest_dev_gap(ep, p3_devs)
+            if d > 4.0:
+                bad_gaps.append(("P003", f"{wn}.{side}", dn, d))
+    for wn, wp in p4_wires:
+        for side, ep in (("start", wp[0]), ("end", wp[-1])):
+            dn, d = _nearest_dev_gap(ep, p4_devs)
+            if d > 4.0:
+                bad_gaps.append(("P004", f"{wn}.{side}", dn, d))
+    for wn, wp in p5_named:
+        dn, d = _nearest_dev_gap(wp[0], hatches_devs)
+        if d > 4.0:
+            bad_gaps.append(("P005", f"{wn}.start", dn, d))
+    for i_l, (_, lp) in enumerate(p6_loops):
+        dn, d = _nearest_dev_gap(lp[-1], hatches_devs)
+        if d > 4.0:
+            bad_gaps.append(("P006", f"L{i_l}.end", dn, d))
+    print(f"QA Endpoint Gaps (>4mm across 104 endpoints) -> total={len(bad_gaps)}")
+    for tag, wn, dn, dist in bad_gaps[:20]:
+        print(f"   [GAP {tag}] {wn} -> {dn}: {dist:.1f}mm")
+    print(f"Saved v2.3 pre-flight previews to {SCRATCH_DIR}/preview_P003..P006.png")
 
 
 def close_if_open(server_mod, name: str) -> None:

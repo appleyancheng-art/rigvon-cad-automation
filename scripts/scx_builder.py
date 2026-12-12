@@ -115,41 +115,49 @@ def offset_ortho_polyline(pts: list[tuple[float, float]], dist: float) -> list[t
     return simplify_ortho_polyline(out)
 
 
+def _unpack_box(box: tuple[float, ...]) -> tuple[float, float, float, float]:
+    """Normalize (hw, hh) or (left, bottom, right, top) positive half-extents into 4-tuple (lx, by, rx, ty)."""
+    if len(box) == 4:
+        return (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+    return (float(box[0]), float(box[1]), float(box[0]), float(box[1]))
+
+
 def _trim_first_point_to_box(
     pts: list[tuple[float, float]],
-    hw: float,
-    hh: float,
+    box: tuple[float, ...],
     margin: float = 0.0,
     box_center: tuple[float, float] | None = None,
 ) -> list[tuple[float, float]]:
-    """Trim the beginning of a polyline so it starts cleanly FLUSH on the box boundary around box_center (default pts[0])."""
-    if len(pts) < 2 or (hw <= 0 and hh <= 0):
+    """Trim the beginning of a polyline so it starts cleanly FLUSH on the exact box boundary around box_center (default pts[0])."""
+    lx, by, rx, ty = _unpack_box(box)
+    if len(pts) < 2 or (lx <= 0 and by <= 0 and rx <= 0 and ty <= 0):
         return pts
     cx, cy = box_center if box_center is not None else pts[0]
-    bx, by = hw + margin, hh + margin
+    xmin, xmax = cx - lx - margin, cx + rx + margin
+    ymin, ymax = cy - by - margin, cy + ty + margin
     # If first vertex is already outside the box, do NOT cut it shorter!
-    if abs(pts[0][0] - cx) > bx + 1e-3 or abs(pts[0][1] - cy) > by + 1e-3:
+    if pts[0][0] < xmin - 1e-3 or pts[0][0] > xmax + 1e-3 or pts[0][1] < ymin - 1e-3 or pts[0][1] > ymax + 1e-3:
         return pts
     # Find first vertex outside the box
     for idx in range(1, len(pts)):
         x2, y2 = pts[idx]
-        if abs(x2 - cx) > bx or abs(y2 - cy) > by:
+        if x2 < xmin or x2 > xmax or y2 < ymin or y2 > ymax:
             x1, y1 = pts[idx - 1]
             dx, dy = x2 - x1, y2 - y1
             t_candidates = []
             if abs(dx) > 1e-6:
-                for edge_x in (cx - bx, cx + bx):
+                for edge_x in (xmin, xmax):
                     t = (edge_x - x1) / dx
                     if 0.0 <= t <= 1.0:
                         yy = y1 + t * dy
-                        if abs(yy - cy) <= by + 1e-3:
+                        if ymin - 1e-3 <= yy <= ymax + 1e-3:
                             t_candidates.append(t)
             if abs(dy) > 1e-6:
-                for edge_y in (cy - by, cy + by):
+                for edge_y in (ymin, ymax):
                     t = (edge_y - y1) / dy
                     if 0.0 <= t <= 1.0:
                         xx = x1 + t * dx
-                        if abs(xx - cx) <= bx + 1e-3:
+                        if xmin - 1e-3 <= xx <= xmax + 1e-3:
                             t_candidates.append(t)
             if t_candidates:
                 t_exit = max(t_candidates)
@@ -161,23 +169,26 @@ def _trim_first_point_to_box(
 
 def trim_polyline_endpoints(
     pts: list[tuple[float, float]],
-    start_half: tuple[float, float] = (0.0, 0.0),
-    end_half: tuple[float, float] = (0.0, 0.0),
+    start_half: tuple[float, ...] = (0.0, 0.0),
+    end_half: tuple[float, ...] = (0.0, 0.0),
     margin: float = 0.0,
     start_center: tuple[float, float] | None = None,
     end_center: tuple[float, float] | None = None,
 ) -> list[tuple[float, float]]:
-    """Trim both endpoints of an orthogonal polyline to stop cleanly FLUSH on device symbol outer borders.
+    """Trim both endpoints of an orthogonal polyline to stop cleanly FLUSH on exact device symbol outer borders.
 
+    Supports both symmetric (hw, hh) and exact asymmetric (left, bottom, right, top) half-extents.
     Pass explicit `start_center` / `end_center` whenever a staggered lane approaches a symbol
     off-center (e.g. multiple parallel loops entering K1..K4), so the wire ALWAYS terminates
     exactly on the symbol's real border with 0.0mm gap!
     """
     res = simplify_ortho_polyline(pts)
-    if start_half[0] > 0 or start_half[1] > 0:
-        res = _trim_first_point_to_box(res, start_half[0], start_half[1], margin=margin, box_center=start_center)
-    if end_half[0] > 0 or end_half[1] > 0:
-        rev = _trim_first_point_to_box(list(reversed(res)), end_half[0], end_half[1], margin=margin, box_center=end_center)
+    slx, sby, srx, sty = _unpack_box(start_half)
+    if slx > 0 or sby > 0 or srx > 0 or sty > 0:
+        res = _trim_first_point_to_box(res, (slx, sby, srx, sty), margin=margin, box_center=start_center)
+    elx, eby, erx, ety = _unpack_box(end_half)
+    if elx > 0 or eby > 0 or erx > 0 or ety > 0:
+        rev = _trim_first_point_to_box(list(reversed(res)), (elx, eby, erx, ety), margin=margin, box_center=end_center)
         res = list(reversed(rev))
     return simplify_ortho_polyline(res)
 
@@ -185,8 +196,8 @@ def trim_polyline_endpoints(
 def route_edge_to_edge(
     p1: tuple[float, float],
     p2: tuple[float, float],
-    box1: tuple[float, float],
-    box2: tuple[float, float],
+    box1: tuple[float, ...],
+    box2: tuple[float, ...],
     horiz_first: bool = True,
     via_x: float | None = None,
     via_y: float | None = None,
@@ -203,6 +214,99 @@ def route_edge_to_edge(
         mid = (p2[0], p1[1]) if horiz_first else (p1[0], p2[1])
         raw = [p1, mid, p2]
     return trim_polyline_endpoints(raw, start_half=box1, end_half=box2, margin=margin, start_center=p1, end_center=p2)
+
+
+def _seg_intersects_rect(
+    x1: float, y1: float, x2: float, y2: float,
+    xmin: float, ymin: float, xmax: float, ymax: float,
+) -> bool:
+    """Exact orthogonal/general segment vs axis-aligned rectangle intersection test (Liang-Barsky)."""
+    dx, dy = x2 - x1, y2 - y1
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x1 - xmin), (dx, xmax - x1), (-dy, y1 - ymin), (dy, ymax - y1)):
+        if abs(p) < 1e-9:
+            if q < 0.0:
+                return False
+        else:
+            r = q / p
+            if p < 0.0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t0 <= t1
+
+
+def _pt_dist_to_rect(px: float, py: float, xmin: float, ymin: float, xmax: float, ymax: float) -> float:
+    """Signed-free Euclidean distance from point (px, py) to the PERIMETER of [xmin, xmax] x [ymin, ymax]."""
+    if xmin <= px <= xmax and ymin <= py <= ymax:
+        return min(px - xmin, xmax - px, py - ymin, ymax - py)
+    dx = max(xmin - px, 0.0, px - xmax)
+    dy = max(ymin - py, 0.0, py - ymax)
+    return math.hypot(dx, dy)
+
+
+def find_wire_device_overlaps(
+    named_paths: list[tuple[str, list[tuple[float, float]]]],
+    devices: list[tuple[str, tuple[float, float], tuple[float, ...]]],
+    clearance: float = 35.0,
+    endpoint_tol: float = 18.0,
+) -> list[tuple[str, str, str, float, float]]:
+    """Detect ANY wire segment overlapping, piercing, or grazing any non-target device symbol.
+
+    Returns list of (wire_name, device_name, reason, hit_x, hit_y):
+      - 'OVERLAP_NON_TARGET': wire passes within `clearance` mm of a device it does NOT terminate at.
+      - 'PIERCE_TARGET': wire pierces deep (>15mm) inside even a target device instead of stopping at its border.
+    """
+    hits: list[tuple[str, str, str, float, float]] = []
+    for wname, pts in named_paths:
+        clean = simplify_ortho_polyline(pts)
+        if len(clean) < 2:
+            continue
+        p_start, p_end = clean[0], clean[-1]
+        for dname, (cx, cy), dbox in devices:
+            lx, by, rx, ty = _unpack_box(dbox)
+            xmin, xmax = cx - lx, cx + rx
+            ymin, ymax = cy - by, cy + ty
+            is_start_target = _pt_dist_to_rect(p_start[0], p_start[1], xmin, ymin, xmax, ymax) <= endpoint_tol
+            is_end_target = _pt_dist_to_rect(p_end[0], p_end[1], xmin, ymin, xmax, ymax) <= endpoint_tol
+            if is_start_target or is_end_target:
+                # Target device: still flag if ANY segment pierces deep (>18mm) inside the box interior!
+                in_xmin, in_xmax = xmin + 18.0, xmax - 18.0
+                in_ymin, in_ymax = ymin + 18.0, ymax - 18.0
+                if in_xmin < in_xmax and in_ymin < in_ymax:
+                    for (ax, ay), (bx, by2) in zip(clean, clean[1:]):
+                        if _seg_intersects_rect(ax, ay, bx, by2, in_xmin, in_ymin, in_xmax, in_ymax):
+                            hits.append((wname, dname, "PIERCE_TARGET", cx, cy))
+                            break
+                continue
+            # Non-target device: MUST stay outside [xmin-clearance, xmax+clearance] x [ymin-clearance, ymax+clearance]!
+            c_xmin, c_xmax = xmin - clearance, xmax + clearance
+            c_ymin, c_ymax = ymin - clearance, ymax + clearance
+            for (ax, ay), (bx, by2) in zip(clean, clean[1:]):
+                if _seg_intersects_rect(ax, ay, bx, by2, c_xmin, c_ymin, c_xmax, c_ymax):
+                    hits.append((wname, dname, "OVERLAP_NON_TARGET", 0.5 * (ax + bx), 0.5 * (ay + by2)))
+                    break
+    return hits
+
+
+def find_endpoint_gaps(
+    checks: list[tuple[str, tuple[float, float], str, tuple[float, float], tuple[float, ...]]],
+    max_gap: float = 4.0,
+) -> list[tuple[str, str, float]]:
+    """Verify every wire endpoint touches its target device outer border within <= max_gap mm (0mm flush QA gate)."""
+    bad: list[tuple[str, str, float]] = []
+    for wname, (px, py), dname, (cx, cy), dbox in checks:
+        lx, by, rx, ty = _unpack_box(dbox)
+        dist = _pt_dist_to_rect(px, py, cx - lx, cy - by, cx + rx, cy + ty)
+        if dist > max_gap:
+            bad.append((wname, dname, dist))
+    return bad
 
 
 def find_ortho_crossings(named_paths: list[tuple[str, list[tuple[float, float]]]], tol: float = 5.0) -> list[tuple[str, str, float, float]]:

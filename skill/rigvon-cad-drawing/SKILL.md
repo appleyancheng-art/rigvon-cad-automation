@@ -1,11 +1,11 @@
 ---
 name: rigvon-cad-drawing
-description: 按照“睿光智能”绘图规范（沈晨笑标准版 v2.2）在 Mac 版 AutoCAD 2026 中自动生成可编辑 CAD 施工对接图（DWG + A3 PDF）。当用户要求绘制或修改睿光智能 KNX/DALI/灯光/窗帘/电箱/插座/施工对接图、使用睿光 CAD 模板出图、批量生成模块排布图、设备系统图或平面布线图时使用。
+description: 按照“睿光智能”绘图规范（沈晨笑标准版 v2.3）在 Mac 版 AutoCAD 2026 中自动生成可编辑 CAD 施工对接图（DWG + A3 PDF）。当用户要求绘制或修改睿光智能 KNX/DALI/灯光/窗帘/电箱/插座/施工对接图、使用睿光 CAD 模板出图、批量生成模块排布图、设备系统图或平面布线图时使用。
 ---
 
-# 睿光智能 CAD 施工对接图 Skill（沈晨笑标准版 v2.2）
+# 睿光智能 CAD 施工对接图 Skill（沈晨笑标准版 v2.3）
 
-本 Skill 确立 **「沈晨笑标准版 v2.2」**（基准母本：《锦江府KNX智能施工图.dwg》，并结合《珑玺湾 11-2-803》两轮人工审核红线定稿）为睿光智能主标准，将绘图规范与 Mac 版 AutoCAD 2026 执行引擎彻底解耦，生成**全矢量、零偏移、零交叉、零断线、细底图、可继续编辑、可直接打印 ISO A3 PDF** 的整套施工对接图。
+本 Skill 确立 **「沈晨笑标准版 v2.3」**（基准母本：《锦江府KNX智能施工图.dwg》，并结合《珑玺湾 11-2-803》多轮人工与显微镜实机审核红线定稿）为睿光智能主标准，将绘图规范与 Mac 版 AutoCAD 2026 执行引擎彻底解耦，生成**全矢量、零偏移、零交叉、零压设备、零悬空断线、细底图、可继续编辑、可直接打印 ISO A3 PDF** 的整套施工对接图。
 > 早期「徐月华版（v5.1）」资产、模板与规范已完整归档至 [`archive/xuyuehua/`](../../archive/xuyuehua/README.md)，不再作为新项目默认标准。
 
 ## 核心资产位置（工作区根目录：`<REPO_DIR>`，执行 `./setup.sh` 安装时自动替换为本机绝对路径）
@@ -45,13 +45,14 @@ description: 按照“睿光智能”绘图规范（沈晨笑标准版 v2.2）�
 - **1:1 真实 DIN 电箱与模块**：`SCX_CABINET_3ROW`、`SCX_MOD_2P_VIGI`、`SCX_MOD_AUX_24V` / `SCX_MOD_MEANWELL_24V`、`SCX_MOD_KNX_PSU` / `SCX_MOD_HDL_KNX_PSU`、`SCX_MOD_DALI_2CH` / `SCX_MOD_HDL_DALI`、`SCX_MOD_HOMEKIT` / `SCX_MOD_YCZNWL_GW`、`SCX_MOD_WAREMA`、`SCX_MOD_ACTUATOR_12`、`SCX_MOD_DR_RELAY`、`SCX_MOD_BREAKER_MAIN`
 - **灯具、出线标记与插座**：`SCX_DOWNLIGHT_CROSS`、`SCX_SPOT_75`、`SCX_SPOT_55`、`SCX_MAG_GRILLE`、`SCX_CHANDELIER`、`SCX_WALL_LIGHT_STRIP`、**`SCX_LED_START_DOT`（P006 天蓝色实心圆点 `r=40mm`）**、`SCX_SOCKET_STD`、`SCX_SOCKET_ALT`
 
-## Mac 版 AutoCAD 2026 防错铁律（v2.2）
+## Mac 版 AutoCAD 2026 防错铁律（v2.3）
 
 1. **系统变量与细底图线宽初始化**：必须设定 `LTSCALE = 10.0`、`CELTSCALE = 0.3`、`INSUNITS = 4`、`OSMODE = 0`、`CMDECHO = 0`、`LWDEFAULT = 9`；灰阶建筑底图层 `SCX-底图-灰阶` 及底图块内全部图元必须显式写入 **`0.05mm`（`(370 . 5)`，P008 彩色底图 `0.09mm`）**，确保导出 PDF 时底图纤细轻盈、彩色机电布线突出；**严禁**设置 `BACKGROUNDPLOT` 或 `FILEDIA`。
 2. **严禁关闭 Metal（必须保持 `METALMODE = 1`）+ 视口守护**：Apple Silicon + macOS 27 下将 `METALMODE` 设为 `0`（OpenGL）会导致缩放时中文 TrueType 字形纹理缓存串字乱码！必须保持 **`METALMODE = 1`**，右侧拉大/全屏灰块交由原生菜单栏守护 `AutoCAD视口守护.app`（`tools/autocad_viewport_guard/install.sh`）自动对齐。
-3. **零交叉与 0.0mm 严丝合缝贴合铁律**：
-   - **平面无交叉扇出**：机箱多路干线（P003 DALI / P004 电源）及检修口多路支线（P005 射灯 / P006 灯带）必须按外侧口走外侧车道、检修口四方位分区出线规划，出图前必须通过 `scx_builder.find_ortho_crossings() == 0` 自动化零交叉门禁；
-   - **0.0mm 零断线贴合**：`trim_polyline_endpoints()` 必须用 `margin=0.0` 并传入目标设备的真实中心 `start_center`/`end_center`（严禁把偏置通道端点误当设备中心截断悬空）；P002 系统图所有圆圈接线按弦高公式 `cy - sqrt(r^2 - dx^2)` 精确贴圆、图标底边与水平干线终点精确齐平、零悬空、零多余尾巴。
+3. **三门禁几何走线铁律（零交叉 + 零压设备 + 0.00mm 精确贴边）**：
+   - **零交叉门禁（`find_ortho_crossings() == 0`）**：机箱多路干线（P003 DALI / P004 电源）及检修口多路支线（P005 射灯 / P006 灯带）严格按平面无交叉扇出顺序与检修口四向分区规划；
+   - **线段与所有非目标设备零重叠门禁（`find_wire_device_overlaps() == 0`）**：**严禁任何导线擦边、压过或穿透任何非终点设备符号**（如 P004 橙线擦过检修口顶边、P003 导线压过面板/传感器/电机/检修口），走线通道必须与所有非目标设备边框保持 **`>= 45–60mm`** 净距；
+   - **0.00mm 实测边框齐边贴合门禁（`find_endpoint_gaps() == 0`）**：所有设备裁切盒 `BOX_*` **严禁拍脑袋估算**，必须由 AutoCAD 块内真实图元边界经 `local_edge * sx / PLAN_S - 1.5mm` 精确换算（支持非对称四向 `(lx, by, rx, ty)`，如 `SCX_SMART_BOX` 顶边 `+200` / 底边 `-215`、`SCX_POWER_BOX` 旋转 90° 后非对称边界、窗帘电机主体 `±24mm`），并在 `trim_polyline_endpoints()` 传入 `margin=0.0` 与显式真实设备中心 `start_center`/`end_center`；P002 系统图所有设备接点按实测块边界及弦高公式精确齐平、L 型干线终点补足 `+W_WIRE/2` 消掉直角缺口，确保 CAD 内放大到 1000 倍依然严丝合缝。
 4. **块插入一律用 `entmake INSERT`、`EXPERT=5` 统一重定义块**：严禁用命令行 `_.-INSERT`；`EXPERT=5` 下调用 `_.-BLOCK` 禁止再附带 `"_Y"` 确认参数；绝对禁止给 `INSERT` 附带 `48` 组码。
 5. **`LWPOLYLINE` 定宽顺序与复杂线型字体**：`(cons 43 20.0)` 必须严格放在 `(100 . "AcDbPolyline") (90 . N) (70 . flag)` 之后；所有文字样式绑定 `Arial Unicode MS` 并清空大字体 `4=""`，用 `EXPERT=5` 从 `templates/rigvon_scx.lin` 重载全部 8 种线型。
 6. **全图一致性自检 + 400 DPI 关键节点验收**：所有 `_.-PLOT` 在单次 `run_lisp` 中串行发完（启用按对象线宽打印 `"_Y"`）；交付前必须核查检修口数量/图例前后一致、全部走线归属 `SCX-布线-*` 专层（不落 `0` 层），并用 180 DPI 全页 + **400 DPI 关键节点（P002 接点、P005 检修口出线、P006 检修口接入点）放大验收**确认零交叉、零断线、底图细线宽清晰。

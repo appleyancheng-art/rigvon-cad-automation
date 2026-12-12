@@ -85,7 +85,7 @@ ACMCP_BUNDLE_ID = "com.autodesk.AutoCAD2026"
    - 解析方案 PDF 全页（特别是报价单 BOM：机柜型号、模块清单、面板 4/8 键数量、人在传感器数量、开合帘/卷帘电机数量、射灯 75/55 数量、格栅灯、高/中/低/木作灯带与驱动数量、线材型号）。
    - 勘察原始 `.dwg` 包含哪些底图（平面图、天花吊顶图与真实空调风口、强弱电箱 `Q/R`、是否有插座点位图），**按需决定图页清单（`P000–P008` 或 `P000–P009`，严禁虚构不存在的系统或插座）**。
 3. **缺项图块补齐（Codex 擅长）**：凡 `templates/rigvon_scx_standard.dwg` 24 个基础块 + `scripts/scx_custom_symbols.py` 14 个扩展块中尚未涵盖的设备/模块，按沈晨笑线图风格新增 1:1 归心图块至 `scripts/scx_custom_symbols.py`。
-4. **离线走线预演（Codex 擅长，1 秒出图）**：编写或调用生成脚本先跑 `--preview-only`，生成 `workspace_data/<项目>_qa/preview_*.png` 核验所有正交走线无斜线、无自交叉、无压字。
+4. **离线走线预演与三门禁自动质检（Codex 擅长，1 秒出图）**：编写或调用生成脚本先跑 `--preview-only`，生成 `workspace_data/<项目>_qa/preview_*.png` 并强制通过 `scx_builder` 三项自动化几何门禁：`find_ortho_crossings() == 0`（零交叉）、`find_wire_device_overlaps() == 0`（严禁线段与任何非目标设备重叠/擦边，留 `>=45–60mm` 净距）、`find_endpoint_gaps() == 0`（按 AutoCAD 块真实边界 `local * sx / PLAN_S` 精确裁切，0.00mm 齐边直连、放大无断缝）。
 5. **AutoCAD 2026 实机成图与合并导出（单写者锁）**：
    - 基于零缺陷空白母版 `templates/rigvon_scx_standard.dwg` 加载 8 种线型与自定义图块 → 构建灰阶/彩色底图块 → 一次性 `flush` 全部实体 → 保存可编辑 `.dwg` → 单次 `run_lisp` 批量导出 ISO A3 PDF → 合并为带中文书签的 `_全N页.pdf`。
 6. **双门禁显微镜视觉验收**：渲染全部页面（180–220 DPI）与关键节点 400 DPI 放大图（`P001` 模块排布、`P003` 图例与走线、`P005` 平行双线文字、`P008` 定位尺寸），逐张人工目视确认零瑕疵后交付。

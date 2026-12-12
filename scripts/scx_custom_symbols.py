@@ -335,4 +335,14 @@ def build_all_custom_blocks_lisp() -> str:
         f.append(_line(22.0 * math.cos(ang), 22.0 * math.sin(ang), 205.0 * math.cos(ang), 205.0 * math.sin(ang), color=30))
     blocks.append(_wrap_block("SCX_CHANDELIER", f))
 
+    # 13. SCX_LED_START_DOT (80 x 80 mm — Solid sky-blue ACI 140 dot marking P006 LED/chandelier stub start point)
+    # Drawn as a crisp AutoCAD DONUT (closed 2-vertex LWPOLYLINE with bulge=1.0, R=20, const_width=40 -> solid R=40mm)
+    f = [
+        '(entmake (list \'(0 . "LWPOLYLINE") \'(100 . "AcDbEntity") \'(8 . "0") '
+        '(cons 62 140) \'(100 . "AcDbPolyline") \'(90 . 2) \'(70 . 1) (cons 43 40.0) '
+        '(list 10 -20.0 0.0) (cons 42 1.0) (list 10 20.0 0.0) (cons 42 1.0)))',
+        _circle(0.0, 0.0, 40.0, color=140),
+    ]
+    blocks.append(_wrap_block("SCX_LED_START_DOT", f))
+
     return "\n".join(blocks)

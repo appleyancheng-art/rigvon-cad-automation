@@ -129,14 +129,12 @@ class RigvonCadSession:
             f"""
             (setvar "CMDECHO" 0)
             (setvar "OSMODE" 0)
+            (setvar "EXPERT" 5)
             (setq _base_ss (ssadd))
             (load "{lsp_s}")
-            (setq _n (sslength _base_ss))
+            (setq _n (if _base_ss (sslength _base_ss) 0))
             (if (> _n 0)
-              (progn
-                (if (tblsearch "BLOCK" {_lsp_str(block_name)})
-                  (command "_.-BLOCK" {_lsp_str(block_name)} "_Y" (list {ox} {oy} 0.0) _base_ss "")
-                  (command "_.-BLOCK" {_lsp_str(block_name)} (list {ox} {oy} 0.0) _base_ss ""))))
+              (command "_.-BLOCK" {_lsp_str(block_name)} (list {ox} {oy} 0.0) _base_ss ""))
             _n
             """,
             timeout=180,
@@ -156,6 +154,7 @@ class RigvonCadSession:
         cmds = [
             '(setvar "OSMODE" 0)',
             '(setvar "CMDECHO" 0)',
+            '(setvar "EXPERT" 5)',
             f'(setvar "CLAYER" {_lsp_str(layer)})',
             '(setvar "CECOLOR" "BYLAYER")',
             '(setvar "CELTYPE" "BYLAYER")',
@@ -187,11 +186,9 @@ class RigvonCadSession:
                     f'(subst (cons 70 (logior (cdr (assoc 70 _led)) 128)) (assoc 70 _led) _led))))'
                 )
             cmds.append('(if (entlast) (ssadd (entlast) _od_ss))')
-        cmds.append('(setq _on (sslength _od_ss))')
+        cmds.append('(setq _on (if _od_ss (sslength _od_ss) 0))')
         cmds.append(
-            f'(if (> _on 0) (if (tblsearch "BLOCK" {_lsp_str(block_name)}) '
-            f'(command "_.-BLOCK" {_lsp_str(block_name)} "_Y" (quote (0.0 0.0 0.0)) _od_ss "") '
-            f'(command "_.-BLOCK" {_lsp_str(block_name)} (quote (0.0 0.0 0.0)) _od_ss "")))'
+            f'(if (> _on 0) (command "_.-BLOCK" {_lsp_str(block_name)} (quote (0.0 0.0 0.0)) _od_ss ""))'
         )
         cmds.append('(setvar "CLAYER" "0")')
         cmds.append('_on')
@@ -360,6 +357,7 @@ class RigvonCadSession:
         cmds = [
             '(setvar "OSMODE" 0)',
             '(setvar "CMDECHO" 0)',
+            '(setvar "EXPERT" 5)',
             f'(setvar "CLAYER" {_lsp_str(layer)})',
             '(setvar "CECOLOR" "BYLAYER")',
             '(setvar "CELTYPE" "BYLAYER")',

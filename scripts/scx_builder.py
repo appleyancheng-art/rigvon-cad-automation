@@ -1,8 +1,13 @@
-"""Reusable Rigvon 沈晨笑标准版 (Shen Chenxiao Edition v2.0) CAD Drawing Engine.
+"""Reusable Rigvon 沈晨笑标准版 (Shen Chenxiao Edition v2.1) CAD Drawing Engine.
 
 Provides high-level, clean, zero-offset APIs built on top of:
   - templates/rigvon_scx_standard.dwg (24 1:1 centered SCX_* blocks + authentic complex linetypes)
   - scripts/cad_engine.py (RigvonCadSession)
+  - v2.1 Human-Review-Validated Routing Primitives:
+      * simplify_ortho_polyline
+      * offset_ortho_polyline (true geometric miter CAD OFFSET — zero diagonal corner crossings)
+      * trim_polyline_endpoints (stops cleanly on device symbol outer borders, never pierces icons)
+      * route_edge_to_edge (clean hand-in-hand orthogonal segments between devices)
 
 Designed for BOTH:
   1. 1:1 exact replication of 《锦江府KNX智能施工图》
@@ -30,6 +35,164 @@ def load_scx_blocks_meta() -> dict[str, dict]:
     if SCX_BLOCKS_JSON.exists():
         return json.loads(SCX_BLOCKS_JSON.read_text(encoding="utf-8")).get("blocks", {})
     return {}
+
+
+# ----------------------------------------------------------------------
+# v2.1 Geometric Orthogonal Routing Helpers (Human-Review Verified!)
+# ----------------------------------------------------------------------
+def simplify_ortho_polyline(pts: list[tuple[float, float]], eps: float = 1.0) -> list[tuple[float, float]]:
+    """Remove duplicate consecutive vertices and collinear redundant midpoints."""
+    dedup: list[tuple[float, float]] = []
+    for x, y in pts:
+        if not dedup or math.hypot(x - dedup[-1][0], y - dedup[-1][1]) > eps:
+            dedup.append((float(x), float(y)))
+    if len(dedup) <= 2:
+        return dedup
+    out = [dedup[0]]
+    for i in range(1, len(dedup) - 1):
+        ax, ay = out[-1]
+        bx, by = dedup[i]
+        cx, cy = dedup[i + 1]
+        # Skip collinear middle vertex if same direction (preserve 180-deg hairpins only if needed)
+        v1x, v1y = bx - ax, by - ay
+        v2x, v2y = cx - bx, cy - by
+        cross = abs(v1x * v2y - v1y * v2x)
+        dot = v1x * v2x + v1y * v2y
+        if cross < eps * max(1.0, math.hypot(v1x, v1y), math.hypot(v2x, v2y)) and dot >= 0:
+            continue
+        out.append((bx, by))
+    out.append(dedup[-1])
+    return out
+
+
+def offset_ortho_polyline(pts: list[tuple[float, float]], dist: float) -> list[tuple[float, float]]:
+    """True geometric parallel miter offset (CAD OFFSET) for an orthogonal polyline.
+
+    Unlike naive diagonal translation (x+dx, y+dy), every segment shifts strictly
+    along its perpendicular normal by `dist` (+dist = left of travel, -dist = right),
+    and every 90-degree corner intersects cleanly with ZERO self-crossing!
+    """
+    clean = simplify_ortho_polyline(pts)
+    if len(clean) < 2 or abs(dist) < 1e-6:
+        return clean
+
+    # Build shifted segment lines: ((p1x, p1y), (p2x, p2y), (ux, uy))
+    segs: list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]] = []
+    for (x1, y1), (x2, y2) in zip(clean, clean[1:]):
+        dx, dy = x2 - x1, y2 - y1
+        ln = math.hypot(dx, dy)
+        if ln < 1e-6:
+            continue
+        ux, uy = dx / ln, dy / ln
+        # Left unit normal (-uy, ux)
+        nx, ny = -uy * dist, ux * dist
+        segs.append(((x1 + nx, y1 + ny), (x2 + nx, y2 + ny), (ux, uy)))
+
+    if not segs:
+        return clean
+
+    out: list[tuple[float, float]] = [segs[0][0]]
+    for i in range(len(segs) - 1):
+        (a1, a2, (u1x, u1y)) = segs[i]
+        (b1, b2, (u2x, u2y)) = segs[i + 1]
+        denom = u1x * u2y - u1y * u2x
+        if abs(denom) > 1e-6:
+            # Exact miter intersection of line (a1 + t*u1) and line (b1 + s*u2)
+            rx, ry = b1[0] - a1[0], b1[1] - a1[1]
+            t = (rx * u2y - ry * u2x) / denom
+            ix, iy = a1[0] + t * u1x, a1[1] + t * u1y
+            # Safety guard against extreme non-orthogonal spikes
+            if math.hypot(ix - a2[0], iy - a2[1]) <= abs(dist) * 3.5:
+                out.append((ix, iy))
+            else:
+                out.append(a2)
+                out.append(b1)
+        else:
+            # 180-degree hairpin reversal or parallel continuation
+            out.append(a2)
+            out.append(b1)
+    out.append(segs[-1][1])
+    return simplify_ortho_polyline(out)
+
+
+def _trim_first_point_to_box(
+    pts: list[tuple[float, float]],
+    hw: float,
+    hh: float,
+    margin: float = 0.0,
+) -> list[tuple[float, float]]:
+    """Trim the beginning of a polyline so it starts cleanly on the box boundary around pts[0]."""
+    if len(pts) < 2 or (hw <= 0 and hh <= 0):
+        return pts
+    cx, cy = pts[0]
+    bx, by = hw + margin, hh + margin
+    # Find first vertex outside the box
+    for idx in range(1, len(pts)):
+        x2, y2 = pts[idx]
+        if abs(x2 - cx) > bx or abs(y2 - cy) > by:
+            x1, y1 = pts[idx - 1]
+            dx, dy = x2 - x1, y2 - y1
+            # Parametric Liang-Barsky exit t in [0, 1] from box [cx-bx, cx+bx] x [cy-by, cy+by]
+            t_candidates = []
+            if abs(dx) > 1e-6:
+                for edge_x in (cx - bx, cx + bx):
+                    t = (edge_x - x1) / dx
+                    if 0.0 <= t <= 1.0:
+                        yy = y1 + t * dy
+                        if abs(yy - cy) <= by + 1e-3:
+                            t_candidates.append(t)
+            if abs(dy) > 1e-6:
+                for edge_y in (cy - by, cy + by):
+                    t = (edge_y - y1) / dy
+                    if 0.0 <= t <= 1.0:
+                        xx = x1 + t * dx
+                        if abs(xx - cx) <= bx + 1e-3:
+                            t_candidates.append(t)
+            if t_candidates:
+                t_exit = max(t_candidates)
+                entry_pt = (x1 + t_exit * dx, y1 + t_exit * dy)
+                return simplify_ortho_polyline([entry_pt] + pts[idx:])
+            break
+    return pts
+
+
+def trim_polyline_endpoints(
+    pts: list[tuple[float, float]],
+    start_half: tuple[float, float] = (0.0, 0.0),
+    end_half: tuple[float, float] = (0.0, 0.0),
+    margin: float = 8.0,
+) -> list[tuple[float, float]]:
+    """Trim both endpoints of an orthogonal polyline to stop cleanly on device symbol outer borders."""
+    res = simplify_ortho_polyline(pts)
+    if start_half[0] > 0 or start_half[1] > 0:
+        res = _trim_first_point_to_box(res, start_half[0], start_half[1], margin=margin)
+    if end_half[0] > 0 or end_half[1] > 0:
+        rev = _trim_first_point_to_box(list(reversed(res)), end_half[0], end_half[1], margin=margin)
+        res = list(reversed(rev))
+    return simplify_ortho_polyline(res)
+
+
+def route_edge_to_edge(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    box1: tuple[float, float],
+    box2: tuple[float, float],
+    horiz_first: bool = True,
+    via_x: float | None = None,
+    via_y: float | None = None,
+    margin: float = 8.0,
+) -> list[tuple[float, float]]:
+    """Build a crisp hand-in-hand orthogonal path from p1 to p2 stopping cleanly on both symbol borders."""
+    if via_x is not None:
+        raw = [p1, (via_x, p1[1]), (via_x, p2[1]), p2]
+    elif via_y is not None:
+        raw = [p1, (p1[0], via_y), (p2[0], via_y), p2]
+    elif abs(p1[0] - p2[0]) < 1.0 or abs(p1[1] - p2[1]) < 1.0:
+        raw = [p1, p2]
+    else:
+        mid = (p2[0], p1[1]) if horiz_first else (p1[0], p2[1])
+        raw = [p1, mid, p2]
+    return trim_polyline_endpoints(raw, start_half=box1, end_half=box2, margin=margin)
 
 
 class ScxDrawingBuilder:

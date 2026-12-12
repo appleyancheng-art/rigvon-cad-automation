@@ -1,7 +1,7 @@
 # 睿光智能 CAD 自动化 — Antigravity × Codex 协同规范
 
 > **仓库地址**：`https://github.com/appleyancheng-art/rigvon-cad-automation`（Public）
-> **现行绘图主标准**：**沈晨笑标准版 v2.0**（基准母版：`templates/rigvon_scx_standard.dwg` + 8 种线型 `templates/rigvon_scx.lin` + 14 个扩展图块 `scripts/scx_custom_symbols.py`）。旧版「徐月华版 v5.1」已归档至 `archive/xuyuehua/`，新项目默认不再使用。
+> **现行绘图主标准**：**沈晨笑标准版 v2.3**（最近更新日期：`2026-12-12`；基准母版：`templates/rigvon_scx_standard.dwg` + 8 种线型 `templates/rigvon_scx.lin` + 15 个扩展图块 `scripts/scx_custom_symbols.py`）。旧版「徐月华版 v5.1」已归档至 `archive/xuyuehua/`，新项目默认不再使用。
 
 ## 1. 启动必读顺序（每次切换 Agent 接力时）
 
@@ -24,5 +24,9 @@
 ## 4. 三端同步规矩（GitHub + Antigravity Skill + Codex Skill）
 
 1. 修改 `skill/rigvon-cad-drawing/` 后，执行 `./setup.sh --sync-skill`（或手动同步）确保仓库内 Skill、`~/.gemini/config/skills/rigvon-cad-drawing/` 与 `~/.codex/skills/rigvon-cad-drawing/` 三处一致。
-2. 每次完成代码、模板、线型或规范更新并验证通过后，先更新 `HANDOFF_STATE.md`，再提交并推送至 `origin main`（遵守「本地提交与联网推送分条执行」原则）。
+2. **GitHub 每次更新必须写明明确更新日期（`YYYY-MM-DD`）**：完成代码、模板、线型或规范更新并验证通过后，推送 `origin main` 前必须同步更新：
+   - `README.md` 顶部「最近更新日期」与「最近更新记录」表；
+   - `CHANGELOG.md` 顶部新增带明确日期（`## [vX.Y] - YYYY-MM-DD`）的变更记录；
+   - `HANDOFF_STATE.md` 顶部最后更新时间与里程碑；
+   - `git commit` 提交信息开头或正文显式写明更新日期 `[YYYY-MM-DD]`（并遵守本地提交与联网推送分条执行原则）。
 3. 严禁修改系统文件、严禁执行 `sudo` 或 `rm -rf`。

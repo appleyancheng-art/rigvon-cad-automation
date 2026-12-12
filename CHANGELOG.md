@@ -1,0 +1,40 @@
+# 更新日志（Changelog）
+
+> 本项目遵循 **每次 GitHub 更新必须写明明确更新日期（`YYYY-MM-DD`）** 规范，方便同事与双 Agent（Antigravity / Codex）快速核对当前版本是否为最新。
+
+---
+
+## [v2.3] - 2026-12-12
+
+- **三门禁自动化几何质检（`scripts/scx_builder.py`）**：
+  - 新增 `find_wire_device_overlaps()`：校验全部走线与非终点设备符号外框保持 `45–60mm` 净距，严禁擦边或压过设备；
+  - 新增 `find_endpoint_gaps()`：全图 104 处端点偏差 `<= 4mm` 自动核查；
+  - 升级 `trim_polyline_endpoints()` 支持非对称四向实测边界 `(left, bottom, right, top)`。
+- **实测图块边界 0.00mm 精确贴边（`scripts/build_longxiwan_scx.py`）**：
+  - 直接从 AutoCAD 实测全部 16 个设备图块真实局部边界，按 `local_edge × sx / PLAN_S - 1.5mm` 换算裁切框，彻底消除放大 1000x 时的 7–36mm 断点（含 `K` 检修口、8 键面板、强电箱、窗帘电机及 P002 强电箱/漏保/`K`/人在传感器）；
+  - 修复 P004 中路橙线压 `K3` 检修口顶边问题（上移至 `Y=+95.0`，净距 `+117mm`）；
+  - 优化 P003 智能机箱周边排线，消除 `CAT6` / `DALI` / `KNX` 跨系统交叉。
+- **规范与 Skill 同步**：升级 `rigvon-cad-drawing` Skill 与协作规范至 **v2.3**，并新增 GitHub 强制标注更新日期规则（`README.md`、`CHANGELOG.md`、`AGENTS.md`、`COLLABORATION.md`）。
+
+## [v2.2] - 2026-12-12
+
+- **全图零交叉平面扇出**：新增 `find_ortho_crossings()` 自动门禁，重构 P003/P004 机箱出线排序、P005 `K3` 四向分区出线与 P006 14 路独立平行扇出，五项交叉 QA 全部清零。
+- **PDF 底图极细线宽（`0.05mm`）**：灰阶平面/天花底图全部实体注入 `(370 . 5)`、`SCX-底图-灰阶` 图层线宽设 `0.05mm`、`LWDEFAULT = 9`，导出 PDF 时底图轻盈锐利、彩色布线层次分明。
+- **根治缩放汉字乱码**：恢复 AutoCAD 2026 原生 Apple Metal 渲染（强制 `METALMODE = 1`），禁用易导致中文字形缓存错位的 OpenGL 模式。
+- **P002 / P006 断点修复**：P002 全图接点按圆弦公式及真实外框对齐，P006 全部支路传入显式 `end_center=k_center`，根除半空截断。
+
+## [v2.1] - 2026-12-12
+
+- **沉淀人工审核全套红线**：
+  - P002：DALI 统一单根纯黑线且主干/下引线等宽（`cw=18.0`），移除无关弱电箱与 iPad，合并右侧绿框，开合帘/卷帘电机均补齐 4 线；
+  - P003：4 个 `K1–K4` 一对一平行放射 DALI 干线，26 段点对点手拉手无字密虚线 `KNX_LINE`（`lts=1.0`），不穿图块中心；
+  - P004：强电箱按真实嵌墙旋转 90°，4 路 `BV 2*2.5` 独立错开平行放射；
+  - P005：排除普通开关吊灯，引入真·几何等距平行偏移 `offset_ortho_polyline()`（75mm 90° 齐平转角无打叉）；
+  - P006：新增天蓝色 `ACI 140` 独立回路与起点实心圆点图块 `SCX_LED_START_DOT`（`r=40mm`），纳入餐厅吊灯独立开关回路。
+- **AutoCAD 2026 视口守护程序**：新增原生 Apple Silicon 菜单栏守护 `tools/autocad_viewport_guard/`（`AutoCAD视口守护.app` + LaunchAgent），自动修复 macOS 26/27 (Tahoe) 下 AutoCAD 放大/全屏右侧大灰块。
+
+## [v2.0] - 2026-12-11
+
+- **确立「沈晨笑标准版 v2.0」为主标准**，归档早期「徐月华版 v5.1」至 `archive/xuyuehua/`。
+- 建成零缺陷空白主母版 `templates/rigvon_scx_standard.dwg`（24 个 1:1 归心图块 + 13 个语义图层）、8 种自定义带文字线型 `templates/rigvon_scx.lin` 及 14 个扩展自定义图块 `scripts/scx_custom_symbols.py`。
+- 上线跨机器一键安装脚本 `setup.sh` 及 Antigravity × Codex 双 Agent 协作文档（`AGENTS.md`、`COLLABORATION.md`、`HANDOFF_STATE.md`）。

@@ -1,6 +1,7 @@
 # 当前项目交接看板（HANDOFF_STATE）
 
-> **最后更新**：2026-12-12 12:00（+08:00）
+> **最后更新**：2026-12-12 15:18（+08:00）
+> **当前标准版本**：沈晨笑标准版 **v2.3**
 > **最后执笔**：Antigravity
 > **本地主工作区**：`~/Desktop/Codex项目/睿光CAD绘制`（或克隆后的本地仓库目录）
 > **远程仓库**：`https://github.com/appleyancheng-art/rigvon-cad-automation`（branch: `main`）
@@ -21,10 +22,12 @@
 4. **《成都 · 锦江府》10 页 1:1 复刻 + 极速实景演示**：
    - 脚本：`scripts/build_jinjiangfu_scx.py`、`scripts/live_speed_demo_scx.py`（全 10 页纯绘制仅 `4.23s`）、`scripts/verify_jinjiangfu_scx.py`。
    - 成品（本地 `outputs/`）：`锦江府KNX智能施工图_沈晨笑标准复刻版.dwg` + `锦江府KNX智能施工图_沈晨笑标准版_全10页.pdf`。
-5. **《江苏邳州 · 珑玺湾 11-2-803》从客户 PDF 方案 + 装修原始 CAD 按沈晨笑标准版端到端实战成图**：
-   - 新增 14 个沈晨笑风格 1:1 扩展矢量图块：`scripts/scx_custom_symbols.py`（`MEAN WELL HDR-100-24N`、`HDL M/P960.1`、`HDL M/DALI.1.03C`、`Ycznwl AI`、`雷特 DR`、8 键面板、开合帘/卷帘电机、iPad 上墙、弱电箱、75/55 射灯、磁吸格栅灯、餐厅吊灯）。
-   - 脚本：`scripts/build_longxiwan_scx.py`（支持 `--preview-only` 1 秒离线走线预演）。
-   - 成品（本地 `outputs/`）：`珑玺湾11-2-803_KNX智能施工图_沈晨笑标准版.dwg` + `珑玺湾11-2-803_KNX智能施工图_沈晨笑标准版_全9页.pdf`（`P000–P008`，因原始 CAD 无插座点位图按需省略 `P009`），已通过全 9 页 + 400 DPI 复检。
+5. **《江苏邳州 · 珑玺湾 11-2-803》端到端实战成图 & 多轮显微镜打磨至 v2.3（2026-12-12）**：
+   - 15 个沈晨笑风格 1:1 扩展矢量图块：`scripts/scx_custom_symbols.py`（含 `SCX_LED_START_DOT` 天蓝色灯带出线实心圆点）。
+   - 落地人工审核与显微镜复检全部红线（v2.1 → v2.2 → v2.3）：DALI 系统图单黑等宽 `cw=18.0`、独立星型放射干线、点对点 `KNX_LINE`、真 Offset 平行双线、0.05mm 极细 PDF 底图、`METALMODE = 1` 原生 Metal 渲染、原生菜单栏 `AutoCAD视口守护.app`、三门禁自动几何质检（交叉 `0` / 线与非目标设备重叠 `0` / 104 处端点实测贴边偏差 `0`）。
+   - 成品（本地 `outputs/`）：`珑玺湾11-2-803_KNX智能施工图_沈晨笑标准版.dwg` + `珑玺湾11-2-803_KNX智能施工图_沈晨笑标准版_全9页.pdf`（已通过 600 DPI 关键接点验收）。
+6. **GitHub 显式更新日期机制（2026-12-12）**：
+   - 新增 `CHANGELOG.md` 并在 `README.md` 顶部突出显示「当前版本 + 最近更新日期」，将更新日期规范写入 `AGENTS.md` 与 `COLLABORATION.md`。
 
 ---
 

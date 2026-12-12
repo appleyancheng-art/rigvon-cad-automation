@@ -1,8 +1,19 @@
 # 睿光智能 CAD 施工对接图自动化（Mac + AutoCAD 2026）
 
+> **当前标准版本**：**沈晨笑标准版 v2.3** ｜ **最近更新日期**：**`2026-12-12`** ｜ **完整记录**：[CHANGELOG.md](CHANGELOG.md)
+
 一套基于 **Mac 版完整版 AutoCAD 2026 + AutoLISP MCP + 专用绘图 Skill** 的智能家居（KNX / DALI / 灯光 / 窗帘 / 电箱 / 插座）施工对接图自动化工作流，支持 **Antigravity + Codex** 双 Agent 协同推进。
 
-> **当前主标准**：**沈晨笑标准版（v2.0）**（以《锦江府KNX智能施工图》10 页体系为母本，已完成《珑玺湾 11-2-803》全 9 页实战落地）。早期「徐月华版（v5.1）」全套资产已完整归档至 [archive/xuyuehua/](archive/xuyuehua/README.md)。
+> **主标准说明**：以《锦江府KNX智能施工图》10 页体系为母本，经《珑玺湾 11-2-803》多轮人工审核与 600 DPI 实机显微镜迭代定稿至 **v2.3**（零交叉、线不压设备、0.00mm 实测边框贴合、0.05mm 极细 PDF 底图、`METALMODE = 1` 原生 Metal 渲染）。早期「徐月华版（v5.1）」全套资产已完整归档至 [archive/xuyuehua/](archive/xuyuehua/README.md)。
+
+## 最近更新记录（按更新日期）
+
+| 更新日期 | 版本 | 主要更新内容 |
+| :--- | :---: | :--- |
+| **2026-12-12** | **v2.3** | 新增线与非目标设备避障门禁（`find_wire_device_overlaps`）与 104 端点贴合门禁（`find_endpoint_gaps`）；实测全部图块真实边界实现 0.00mm 贴边；修复 P004 橙线压 `K3` 顶边并消除 P003 机箱周边跨系统交叉；建立 GitHub 更新日期规范 |
+| **2026-12-12** | **v2.2** | 新增零交叉自动质检门禁（`find_ortho_crossings`）；灰阶底图注入 `0.05mm` 极细 PDF 线宽；恢复 `METALMODE = 1` 根治缩放汉字串字乱码；修复 P002 / P006 接点与断线 |
+| **2026-12-12** | **v2.1** | 落地人工审核全套红线（P002 DALI 单黑等宽 `cw=18.0`、P003 独立星型+无字密虚线、P005 真 Offset 平行双线、P006 天蓝独立回路+`SCX_LED_START_DOT`）；新增原生菜单栏 `AutoCAD视口守护.app` 修复 Tahoe 右侧灰块 |
+| **2026-12-11** | **v2.0** | 确立沈晨笑标准版为主标准，发布零缺陷空白母版、8 种带文字线型库、扩展矢量图块库、一键安装脚本与双 Agent 协作规范 |
 
 ## 快速安装此 Skill（任意 Mac 电脑 2 步完成）
 
@@ -34,9 +45,11 @@ cd rigvon-cad-automation && chmod +x setup.sh && ./setup.sh
 
 - `skill/rigvon-cad-drawing/`：专用绘图 Skill（含 [SKILL.md](skill/rigvon-cad-drawing/SKILL.md) 与 [drawing-rules.md](skill/rigvon-cad-drawing/references/drawing-rules.md)），同步至 `~/.gemini/config/skills/rigvon-cad-drawing/` 与 `~/.codex/skills/rigvon-cad-drawing/`
 - `templates/rigvon_scx_standard.dwg`、`templates/rigvon_scx.lin` & `templates/scx_native_blocks.json`：沈晨笑标准版零缺陷空白母版（687 KB，内置 24 个 1:1 `(0,0)` 归心标准图块、13 个 `SCX-*` 语义图层与 8 种自定义文字线型 `CAT6_LINE`/`BVR2X4_LINE`/`BV2X1.5_LINE`/`RVV2X1.5_LINE`/`KNX_LINE`/`LED_LINE`/`EIB`/`RVVSP2X1_5_LONG`）
-- `scripts/scx_custom_symbols.py`：按沈晨笑风格扩展的 14 个 1:1 自定义矢量图块库（HDL/MEAN WELL/Ycznwl/雷特DR/8键面板/开合帘与卷帘电机/iPad/弱电箱/75&55射灯/磁吸格栅灯/餐厅吊灯）
+- `scripts/scx_custom_symbols.py`：按沈晨笑风格扩展的 15 个 1:1 自定义矢量图块库（HDL/MEAN WELL/Ycznwl/雷特DR/8键面板/开合帘与卷帘电机/iPad/弱电箱/75&55射灯/磁吸格栅灯/餐厅吊灯 + `SCX_LED_START_DOT` 天蓝出线实心圆点）
 - `scripts/build_scx_template.py` & `scripts/load_scx_linetypes.py`：一键构建零缺陷母版、同步 8 种自定义线型至模板与本机 `acadiso.lin` 并输出 240 DPI 线型校验表
-- `scripts/scx_builder.py`：沈晨笑标准版可复用成图引擎（封面、A3 动态图框、左侧按需纵向图例、正交定宽布线、零偏移图块放置）
+- `scripts/scx_builder.py`：沈晨笑标准版 v2.3 可复用成图引擎（封面、A3 动态图框、左侧按需纵向图例、真 Offset 平行双线、非对称实测边框贴合与三门禁自动质检）
+- `tools/autocad_viewport_guard/`：原生 Apple Silicon 菜单栏守护程序 `AutoCAD视口守护.app`（配合 LaunchAgent 自动修复 macOS 26/27 下 AutoCAD 放大/全屏右侧灰块）
+- `CHANGELOG.md`：按明确更新日期（`YYYY-MM-DD`）维护的完整版本变更记录
 - `scripts/cad_engine.py` & `scripts/export_and_merge_pdf.py`：可复用 Mac AutoCAD 2026 会话、防息屏保护、单次批量 ISO A3 PDF 导出与带中文目录书签的 PDF 合并脚本
 - `scripts/build_longxiwan_scx.py`：《珑玺湾 11-2-803》从客户 PDF 方案 + 装修原始 CAD 到沈晨笑标准版 9 页 DWG + 合并 PDF 的端到端实战脚本（支持 `--preview-only` 1 秒无 CAD 走线预演）
 - `scripts/export_scx_jinjiangfu_data.py`、`scripts/build_jinjiangfu_scx.py`、`scripts/live_speed_demo_scx.py` & `scripts/verify_jinjiangfu_scx.py`：《锦江府》10 页完整复刻数据提取、全量生成、实时极速绘制演示与 400 DPI 显微镜验收脚本

@@ -27,10 +27,11 @@ Mac 版 AutoCAD 2026 的 `autocad-mac-mcp` 通过 AppleScript 激活窗口并向
 ### 2. 接力交接（Baton Pass）标准动作
 每次从一个 Agent 切换到另一个 Agent 前，离场方必须完成：
 1. 确保所有新建/修改脚本**无硬编码路径**且通过至少 `--preview-only` 或 `py_compile` 检查。
-2. 更新根目录 **`HANDOFF_STATE.md`**：
-   - 更新「最后编辑者 & 时间 & Commit Hash」
-   - 把完成的任务移入「已完成里程碑」
-   - 写清下一棒可直接动手的「待办任务（含涉及文件、输入路径与验收标准）」
+2. **强制更新 GitHub 日期标记与交接看板**：
+   - 刷新 `README.md` 顶部 **`最近更新日期：YYYY-MM-DD`** 与「最近更新记录」表；
+   - 在 `CHANGELOG.md` 顶部追加带明确日期（`## [vX.Y] - YYYY-MM-DD`）的变更项；
+   - 更新根目录 **`HANDOFF_STATE.md`**（最后编辑者、日期时间、Commit Hash、已完成里程碑与下一棒待办）；
+   - `git commit` 信息必须包含明确更新日期 `[YYYY-MM-DD]`。
 3. 若修改了 `skill/rigvon-cad-drawing/`，运行 `./setup.sh --sync-skill` 同步至 Antigravity 与 Codex 全局目录。
 4. 执行 `git status`（核实无 `samples/` / `outputs/` / `workspace_data/` 泄露）→ `git commit` → 独立 `git push origin main`。
 

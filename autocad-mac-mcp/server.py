@@ -71,7 +71,7 @@ def _launch() -> None:
             return
         except subprocess.CalledProcessError as e:
             err = (e.stderr or "") + (e.stdout or "")
-            if "-1719" in err or "不允许辅助访问" in err or "not allowed assistive access" in err:
+            if "不允许辅助访问" in err or "not allowed assistive access" in err:
                 raise PermissionError(
                     "macOS Accessibility denied for osascript (-1719). "
                     "Re-enable Accessibility for Antigravity / terminal in System Settings -> Privacy & Security -> Accessibility. "

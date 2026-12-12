@@ -38,9 +38,7 @@ SRC_DWG = ROOT / "samples" / "jinjiangfu_scx.dwg"
 WORK_DWG = ROOT / "outputs" / "_build_scx_tpl.dwg"
 OUT_TPL = ROOT / "templates" / "rigvon_scx_standard.dwg"
 OUT_JSON = ROOT / "templates" / "scx_native_blocks.json"
-SCRATCH_DIR = Path(
-    "/Users/yaoyancheng/.gemini/antigravity/brain/21f81c61-cd6d-4b28-a083-bbfa6f5dffa4/scratch/scx_ref"
-)
+SCRATCH_DIR = ROOT / "workspace_data" / "scx_ref"
 SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
 META_RAW = SCRATCH_DIR / "scx_blocks_meta_raw.txt"
 

@@ -20,12 +20,17 @@ import server  # noqa: E402
 LIN_FILE = ROOT / "templates" / "rigvon_scx.lin"
 TPL_DWG = ROOT / "templates" / "rigvon_scx_standard.dwg"
 WORK_DWG = ROOT / "outputs" / "_load_scx_ltypes.dwg"
-ACAD_USER_LIN = Path(
-    "/Users/yaoyancheng/Library/Application Support/Autodesk/AutoCAD 2026/R25.1/roaming/@zh_CN@/Support/acadiso.lin"
-)
-SCRATCH_DIR = Path(
-    "/Users/yaoyancheng/.gemini/antigravity/brain/21f81c61-cd6d-4b28-a083-bbfa6f5dffa4/scratch/scx_ref"
-)
+def _find_acad_user_lin() -> Path | None:
+    """Auto-discover local AutoCAD for Mac acadiso.lin across versions & locales (2024/2025/2026, zh_CN/en)."""
+    base = Path.home() / "Library" / "Application Support" / "Autodesk"
+    if not base.exists():
+        return None
+    hits = sorted(base.glob("AutoCAD */R*/roaming/*/Support/acadiso.lin"), reverse=True)
+    return hits[0] if hits else None
+
+
+ACAD_USER_LIN = _find_acad_user_lin()
+SCRATCH_DIR = ROOT / "workspace_data" / "scx_ref"
 SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -68,8 +73,8 @@ def close_if_open(name: str) -> None:
 
 
 def sync_user_acadiso_lin() -> None:
-    """Safely append Rigvon custom linetypes to AutoCAD 2026 user acadiso.lin (idempotent, keeps backup)."""
-    if not ACAD_USER_LIN.exists():
+    """Safely append Rigvon custom linetypes to AutoCAD user acadiso.lin (idempotent, keeps backup)."""
+    if ACAD_USER_LIN is None or not ACAD_USER_LIN.exists():
         print("   acadiso.lin not found, skipping user support sync.")
         return
     bak = ACAD_USER_LIN.with_suffix(".lin.rigvon_bak")

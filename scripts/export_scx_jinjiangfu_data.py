@@ -30,9 +30,7 @@ except Exception:
 
 SRC_DWG = ROOT / "samples" / "jinjiangfu_scx.dwg"
 SCX_META_JSON = ROOT / "templates" / "scx_native_blocks.json"
-OUT_DIR = Path(
-    "/Users/yaoyancheng/.gemini/antigravity/brain/21f81c61-cd6d-4b28-a083-bbfa6f5dffa4/scratch/scx_ref"
-)
+OUT_DIR = ROOT / "workspace_data" / "scx_ref"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 RAW_DUMP = OUT_DIR / "jjf_extract_raw.txt"
 DATA_JSON = OUT_DIR / "jjf_smart_data.json"

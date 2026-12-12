@@ -11,10 +11,11 @@ __pycache__/
 *.dwl2
 *.sv$
 
-# Customer drawings & generated outputs (privacy + large binaries)
+# Customer drawings, generated outputs & local QA workspace data (privacy + large binaries)
 samples/
 outputs/
 analysis/
+workspace_data/
 templates/rigvon_clean_tpl.dwg
 archive/xuyuehua/templates/rigvon_clean_tpl.dwg
 tests/test_saved*.dwg

@@ -27,9 +27,7 @@ from scx_builder import SHEET_H, SHEET_PITCH_X, SHEET_W, ScxDrawingBuilder  # no
 import server  # noqa: E402
 
 SRC_DWG = ROOT / "samples" / "jinjiangfu_scx.dwg"
-SCRATCH_DIR = Path(
-    "/Users/yaoyancheng/.gemini/antigravity/brain/21f81c61-cd6d-4b28-a083-bbfa6f5dffa4/scratch/scx_ref"
-)
+SCRATCH_DIR = ROOT / "workspace_data" / "scx_ref"
 DATA_JSON = SCRATCH_DIR / "jjf_smart_data.json"
 OUT_DWG = ROOT / "outputs" / "锦江府KNX智能施工图_沈晨笑标准复刻版.dwg"
 OUT_PDF_DIR = ROOT / "outputs" / "jinjiangfu_scx"

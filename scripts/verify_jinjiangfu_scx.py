@@ -9,9 +9,7 @@ from PIL import Image, ImageDraw
 import pymupdf
 
 ROOT = Path(__file__).resolve().parent.parent
-ORIG_DIR = Path(
-    "/Users/yaoyancheng/.gemini/antigravity/brain/21f81c61-cd6d-4b28-a083-bbfa6f5dffa4/scratch/scx_ref"
-)
+ORIG_DIR = ROOT / "workspace_data" / "scx_ref"
 NEW_DIR = ROOT / "outputs" / "jinjiangfu_scx"
 DIFF_DIR = ORIG_DIR / "diffs"
 DIFF_DIR.mkdir(parents=True, exist_ok=True)

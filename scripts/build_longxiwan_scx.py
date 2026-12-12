@@ -1,7 +1,7 @@
 """Full 沈晨笑标准版 (v2.0) Construction Drawing Generator for 《珑玺湾 11-2-803》.
 
 Inputs (100% genuine client materials):
-  - Proposal PDF: /Users/yaoyancheng/Desktop/珑玺湾11-2-803（KNX方案）.pdf
+  - Proposal PDF: samples/珑玺湾11-2-803（KNX方案）.pdf (fallback: ~/Desktop/...)
   - Renovation Original CAD: samples/longxiwan_orig.dwg (Plan + Ceiling + Strong/Weak Elec)
   - Master Template: templates/rigvon_scx_standard.dwg (24 SCX_* blocks + 8 custom linetypes)
   - Custom SCX-Style Symbols: scripts/scx_custom_symbols.py (12 new 1:1 blocks for HDL/Ycznwl/LTECH/8-key/roller/iPad/weakbox/spots)
@@ -38,11 +38,23 @@ import rigvon_layout_engine as eng  # noqa: E402
 from scx_builder import SHEET_H, SHEET_PITCH_X, SHEET_W, ScxDrawingBuilder  # noqa: E402
 from scx_custom_symbols import build_all_custom_blocks_lisp  # noqa: E402
 
-PROPOSAL_PDF = Path("/Users/yaoyancheng/Desktop/珑玺湾11-2-803（KNX方案）.pdf")
+_SAMPLE_PDF = ROOT / "samples" / "珑玺湾11-2-803（KNX方案）.pdf"
+PROPOSAL_PDF = _SAMPLE_PDF if _SAMPLE_PDF.exists() else (Path.home() / "Desktop" / "珑玺湾11-2-803（KNX方案）.pdf")
 STAGES = Path.home() / ".acmcp" / "stages"
-PLAN_V4_LSP = STAGES / "lxw_plan_furnished_v4.lsp"
-CEIL_V4_LSP = STAGES / "lxw_ceil_pure_v4.lsp"
-OUTER_DIMS_JSON = STAGES / "lxw_outer_dims_v4.json"
+STAGES.mkdir(parents=True, exist_ok=True)
+_STAGES_BAK = ROOT / "workspace_data" / "acmcp_stages_backup"
+
+
+def _resolve_stage(name: str) -> Path:
+    p = STAGES / name
+    if not p.exists() and (_STAGES_BAK / name).exists():
+        shutil.copy2(_STAGES_BAK / name, p)
+    return p
+
+
+PLAN_V4_LSP = _resolve_stage("lxw_plan_furnished_v4.lsp")
+CEIL_V4_LSP = _resolve_stage("lxw_ceil_pure_v4.lsp")
+OUTER_DIMS_JSON = _resolve_stage("lxw_outer_dims_v4.json")
 
 PLAN_GREY_LSP = STAGES / "lxw_scx_plan_grey.lsp"
 CEIL_GREY_LSP = STAGES / "lxw_scx_ceil_grey.lsp"
@@ -56,9 +68,7 @@ OUT_MERGED_PDF = ROOT / "outputs" / "珑玺湾11-2-803_KNX智能施工图_沈晨
 OUT_PDF_DIR = ROOT / "outputs" / "longxiwan_scx"
 OUT_PDF_DIR.mkdir(parents=True, exist_ok=True)
 
-SCRATCH_DIR = Path(
-    "/Users/yaoyancheng/.gemini/antigravity/brain/21f81c61-cd6d-4b28-a083-bbfa6f5dffa4/scratch/lxw_scx_qa"
-)
+SCRATCH_DIR = ROOT / "workspace_data" / "lxw_scx_qa"
 SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
 
 PROJECT_NAME = "江苏邳州 · 珑玺湾 11-2-803"

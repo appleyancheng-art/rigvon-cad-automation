@@ -8,16 +8,17 @@ description: 按照“睿光智能”绘图规范（沈晨笑标准版 v2.0）�
 本 Skill 确立 **「沈晨笑标准版」**（基准母本：《锦江府KNX智能施工图.dwg》）为睿光智能主标准，将绘图规范与 Mac 版 AutoCAD 2026 执行引擎彻底解耦，生成**全矢量、零偏移、可继续编辑、可直接打印 ISO A3 PDF** 的整套施工对接图。
 > 早期「徐月华版（v5.1）」资产、模板与规范已完整归档至 [`archive/xuyuehua/`](../../archive/xuyuehua/README.md)，不再作为新项目默认标准。
 
-## 核心资产位置
+## 核心资产位置（工作区根目录：`<REPO_DIR>`，执行 `./setup.sh` 安装时自动替换为本机绝对路径）
 
-- **零缺陷空白主母版（687 KB，内置 24 个 1:1 `(0,0)` 归心标准图块、13 个 `SCX-*` 语义图层与全部 8 种睿光自定义文字线型）**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/templates/rigvon_scx_standard.dwg`
-- **8 种睿光自定义线缆文字线型定义文件（`CAT6_LINE` / `BVR2X4_LINE` / `BV2X1.5_LINE` / `RVV2X1.5_LINE` / `KNX_LINE` / `LED_LINE` / `EIB` / `RVVSP2X1_5_LONG`）**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/templates/rigvon_scx.lin`（一键重载与同步至本机 `acadiso.lin`：`scripts/load_scx_linetypes.py`）
-- **24 个标准图块尺寸与元数据目录**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/templates/scx_native_blocks.json`
-- **母版一键构建脚本**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/scripts/build_scx_template.py`
-- **沈晨笑标准版可复用成图引擎**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/scripts/scx_builder.py`
-- **AutoCAD 会话、单次批量 PDF 导出与带书签合并引擎**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/scripts/cad_engine.py`、`scripts/export_and_merge_pdf.py`
-- **完整绘图规范细则**：[drawing-rules.md](references/drawing-rules.md)（及仓库文档 `docs/rigvon-cad-spec-scx-v2.md`）
-- **AutoCAD Mac MCP 服务**：`/Users/yaoyancheng/.gemini/antigravity/scratch/rigvon-cad-automation/autocad-mac-mcp/server.py`
+- **零缺陷空白主母版（687 KB，内置 24 个 1:1 `(0,0)` 归心标准图块、13 个 `SCX-*` 语义图层与全部 8 种睿光自定义文字线型）**：`<REPO_DIR>/templates/rigvon_scx_standard.dwg`
+- **8 种睿光自定义线缆文字线型定义文件（`CAT6_LINE` / `BVR2X4_LINE` / `BV2X1.5_LINE` / `RVV2X1.5_LINE` / `KNX_LINE` / `LED_LINE` / `EIB` / `RVVSP2X1_5_LONG`）**：`<REPO_DIR>/templates/rigvon_scx.lin`（一键重载与同步至本机 `acadiso.lin`：`scripts/load_scx_linetypes.py`）
+- **24 个标准图块尺寸与元数据目录**：`<REPO_DIR>/templates/scx_native_blocks.json`
+- **14 个沈晨笑风格扩展自定义矢量图块库（HDL/MEAN WELL/Ycznwl/雷特DR/8键面板/卷帘与开合帘电机/iPad/弱电箱/射灯/格栅灯/吊灯）**：`<REPO_DIR>/scripts/scx_custom_symbols.py`
+- **母版一键构建脚本**：`<REPO_DIR>/scripts/build_scx_template.py`
+- **沈晨笑标准版可复用成图引擎与项目样例**：`<REPO_DIR>/scripts/scx_builder.py`、`scripts/build_jinjiangfu_scx.py`、`scripts/build_longxiwan_scx.py`
+- **AutoCAD 会话、单次批量 PDF 导出与带书签合并引擎**：`<REPO_DIR>/scripts/cad_engine.py`、`scripts/export_and_merge_pdf.py`
+- **完整绘图规范与双 Agent 协作文档**：[drawing-rules.md](references/drawing-rules.md)、仓库根目录 `AGENTS.md`、`COLLABORATION.md`、`HANDOFF_STATE.md` 及 `docs/rigvon-cad-spec-scx-v2.md`
+- **AutoCAD Mac MCP 服务**：`<REPO_DIR>/autocad-mac-mcp/server.py`
 
 ## 标准 10 页图纸体系（Modelspace 横向排布，`X=0` 起步，间距 `32000`）
 

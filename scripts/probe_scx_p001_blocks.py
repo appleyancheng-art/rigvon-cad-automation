@@ -13,8 +13,8 @@ sys.path.insert(0, str(ROOT / "autocad-mac-mcp"))
 import server  # noqa: E402
 
 SRC_DWG = ROOT / "samples" / "jinjiangfu_scx.dwg"
-OUT_RAW = Path("/Users/yaoyancheng/.gemini/antigravity/brain/21f81c61-cd6d-4b28-a083-bbfa6f5dffa4/scratch/scx_ref/probe_raw.txt")
-OUT_UTF8 = Path("/Users/yaoyancheng/.gemini/antigravity/brain/21f81c61-cd6d-4b28-a083-bbfa6f5dffa4/scratch/scx_ref/probe_utf8.txt")
+OUT_RAW = ROOT / "workspace_data" / "scx_ref" / "probe_raw.txt"
+OUT_UTF8 = ROOT / "workspace_data" / "scx_ref" / "probe_utf8.txt"
 
 
 def main() -> None:

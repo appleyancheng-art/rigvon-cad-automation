@@ -1,8 +1,10 @@
-# 睿光智能 CAD 绘图规范细则（沈晨笑标准版 v2.3）
+# 睿光智能 CAD 绘图规范细则（沈晨笑标准版 v3.0）
 
-> 基准样本：《锦江府KNX智能施工图.dwg》 + 《珑玺湾 11-2-803》两轮人工审核定稿红线
-> 零缺陷母版：`templates/rigvon_scx_standard.dwg`（24 个 1:1 归心 `SCX_*` 图块 + 15 个扩展自定义图块）
-> 归档旧版（徐月华版 v5.1）：`archive/xuyuehua/skill/references/drawing-rules.md`
+> 更新日期：`2026-12-12`
+> 基准样本：《锦江府KNX智能施工图.dwg》 + 多轮实机显微镜定稿红线
+> 零缺陷母版：`templates/rigvon_scx_standard.dwg`（**39 个 1:1 归心 `SCX_*` 图块全内置** + 8 种自定义线型 + 13 个语义图层）
+> 视觉图鉴：`references/scx_symbol_catalog.png`
+> 通用生产引擎：`engine/extract_orig_dwg.py` + `engine/scx_project_runner.py` + `engine/scx_builder.py` + `engine/qa_render.py`
 
 ---
 

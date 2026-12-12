@@ -4,6 +4,24 @@
 
 ---
 
+## [v3.0] - 2026-12-12
+
+- **研发库与同事分发库彻底分离**：
+  - 私有研发库：`rigvon-cad-automation-Source`（保留完整开发史、调试脚本、单项目脚本、`archive/xuyuehua/` 与一键发布器 `scripts/publish_dist.py`）；
+  - 公开分发库：`rigvon-cad-automation`（极简纯净生产包，彻底剥离旧版归档与研发杂项脚本，杜绝新电脑上的 Codex / 豆包 / 其他 Agent 读岔路）。
+- **39 块合一零缺陷母版 + 可视化图鉴**：
+  - 将全部 15 个自定义沈晨笑风格图块永久烘焙进 `templates/rigvon_scx_standard.dwg`（24 → **39 块开箱即用**）；
+  - `templates/scx_native_blocks.json` 补全 39 块 AutoCAD 实测精确局部边界；
+  - 新增匿名化 39 图块 + 8 线型高清图鉴 `skill/rigvon-cad-drawing/references/scx_symbol_catalog.png`。
+- **通用无硬编码生产引擎（`engine/`）**：
+  - `engine/extract_orig_dwg.py`：任意客户装修 `.dwg` 自动视图聚类勘察 + 0.05mm 极细底图提取 + 带 500/1000mm 毫米标尺的 `plan_grid.png` / `ceil_grid.png`；
+  - `engine/scx_project_runner.py` + `examples/project_spec.example.json`：配置驱动一键成图引擎，自动按 `compute_block_plan_box()` 精确贴边，强制过三门禁 QA（`0 交叉 / 0 压设备 / 0 端点缝隙`）；
+  - `engine/qa_render.py`：180 DPI 全页 + 450 DPI 关键接点自动视觉验收渲染器。
+- **跨电脑 & 跨 Agent / 输入法深度加固**：
+  - `autocad-mac-mcp/server.py` 根治豆包/搜狗/微信输入法假称 ASCII 导致吞 `(` 的问题（显式切换原生 `com.apple.keylayout.ABC`），改用纯 ASCII `(getenv "HOME")` 触发支持中文用户名，新增 `STARTED` 标记防丢键单次自愈，自动检测 AutoCAD 2024/2025/2026，截图自动压缩至 `<=1920px` 防 5K/6K 屏超限；
+  - `setup.sh` 同步 Skill 至 Antigravity / Codex / Universal `~/.agents` / Claude / Cursor，自动写入 `~/.codex/config.toml` 并内置 `--doctor` 体检；
+  - `SKILL.md` v3.0 升级为强约束 5 步执行剧本与最高优先级红线。
+
 ## [v2.3] - 2026-12-12
 
 - **三门禁自动化几何质检（`scripts/scx_builder.py`）**：

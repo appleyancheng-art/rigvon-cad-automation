@@ -37,6 +37,42 @@ def load_scx_blocks_meta() -> dict[str, dict]:
     return {}
 
 
+def compute_block_plan_box(
+    block_name: str,
+    sx: float,
+    plan_s: float = 0.96,
+    rot: float = 0.0,
+    tuck: float = 1.5,
+    meta: dict[str, dict] | None = None,
+) -> tuple[float, float, float, float]:
+    """Compute exact 4-way (left, bottom, right, top) plan-relative half-extents directly from measured AutoCAD block geometry.
+
+    Eliminates manual guesswork & 7-36mm zoom gaps forever!
+    """
+    m = meta if meta is not None else load_scx_blocks_meta()
+    info = m.get(block_name, {})
+    body = info.get("trim_body") or info.get("local_bbox")
+    if not body or len(body) != 4:
+        w = float(info.get("width", 200.0))
+        h = float(info.get("height", 200.0))
+        body = [-0.5 * w, -0.5 * h, 0.5 * w, 0.5 * h]
+    x1, y1, x2, y2 = map(float, body)
+    # Rotate the 4 corners by `rot` radians to handle 90/180/270 deg placements accurately
+    c, s = math.cos(rot), math.sin(rot)
+    corners = [(x * c - y * s, x * s + y * c) for x in (x1, x2) for y in (y1, y2)]
+    r_xmin = min(px for px, _ in corners)
+    r_xmax = max(px for px, _ in corners)
+    r_ymin = min(py for _, py in corners)
+    r_ymax = max(py for _, py in corners)
+    k = float(sx) / max(1e-6, float(plan_s))
+    return (
+        max(1.0, abs(r_xmin) * k - tuck),
+        max(1.0, abs(r_ymin) * k - tuck),
+        max(1.0, abs(r_xmax) * k - tuck),
+        max(1.0, abs(r_ymax) * k - tuck),
+    )
+
+
 # ----------------------------------------------------------------------
 # v2.1 Geometric Orthogonal Routing Helpers (Human-Review Verified!)
 # ----------------------------------------------------------------------

@@ -22,9 +22,20 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP, Image
 
-BUNDLE = os.environ.get("ACMCP_BUNDLE_ID", "com.autodesk.AutoCAD2026")
+def _detect_autocad_bundle() -> str:
+    env = os.environ.get("ACMCP_BUNDLE_ID", "").strip()
+    if env:
+        return env
+    for year in ("2026", "2025", "2024"):
+        app = Path(f"/Applications/Autodesk/AutoCAD {year}/AutoCAD {year}.app")
+        if app.exists():
+            return f"com.autodesk.AutoCAD{year}"
+    return "com.autodesk.AutoCAD2026"
+
+
+BUNDLE = _detect_autocad_bundle()
 DIR = Path.home() / ".acmcp"
-LSP, OUT, DONE = DIR / "run.lsp", DIR / "out.txt", DIR / "done"
+LSP, OUT, STARTED, DONE = DIR / "run.lsp", DIR / "out.txt", DIR / "started", DIR / "done"
 DIR.mkdir(exist_ok=True)
 
 mcp = FastMCP("autocad-mac")
@@ -39,6 +50,8 @@ SAFE_DIALOGS = {
     "文件加载 - 安全问题": "加载",
     "File Loading - Security Concern": "Load",
     "文件已恢复": "取消",
+    "Files Recovered": "Cancel",
+    "Drawing Recovery": "Close",
 }
 
 
@@ -175,7 +188,13 @@ def _osa(*lines: str, timeout: float = 45) -> str:
 
 
 def _switch_to_ascii_input_source():
-    """Temporarily switch macOS input source to ABC/US so keystrokes bypass Chinese IME."""
+    """Explicitly switch macOS keyboard layout to native ABC/US (NEVER leave Doubao/Sogou/WeChat/Pinyin IME active!).
+
+    Note: Third-party Chinese IMEs (Doubao / Sogou / WeChat / Apple Pinyin) often declare themselves
+    ASCII-capable, so TISCopyCurrentASCIICapableKeyboardInputSource() can return the Chinese IME itself
+    and swallow '(' or '"' in AutoCAD's command line! Enumerating native com.apple.keylayout.ABC / US
+    completely eliminates IME keystroke corruption across all Macs.
+    """
     try:
         carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
         cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
@@ -186,6 +205,8 @@ def _switch_to_ascii_input_source():
         cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
         cf.CFStringGetCString.restype = ctypes.c_bool
         cf.CFRelease.argtypes = [ctypes.c_void_p]
+        cf.CFRetain.argtypes = [ctypes.c_void_p]
+        cf.CFRetain.restype = ctypes.c_void_p
         carbon.TISCopyCurrentKeyboardInputSource.restype = ctypes.c_void_p
         carbon.TISCreateInputSourceList.argtypes = [ctypes.c_void_p, ctypes.c_bool]
         carbon.TISCreateInputSourceList.restype = ctypes.c_void_p
@@ -194,13 +215,50 @@ def _switch_to_ascii_input_source():
         carbon.TISSelectInputSource.argtypes = [ctypes.c_void_p]
         carbon.TISSelectInputSource.restype = ctypes.c_int32
         carbon.TISCopyCurrentASCIICapableKeyboardInputSource.restype = ctypes.c_void_p
+
+        k_id = ctypes.c_void_p.in_dll(carbon, "kTISPropertyInputSourceID")
         prev = carbon.TISCopyCurrentKeyboardInputSource()
-        asc = carbon.TISCopyCurrentASCIICapableKeyboardInputSource()
-        if asc:
-            carbon.TISSelectInputSource(asc)
-            time.sleep(0.25)
-            carbon.TISSelectInputSource(asc)
-            cf.CFRelease(asc)
+
+        def _src_id(src) -> str:
+            if not src:
+                return ""
+            val = carbon.TISGetInputSourceProperty(src, k_id)
+            if not val:
+                return ""
+            buf = ctypes.create_string_buffer(256)
+            if cf.CFStringGetCString(val, buf, 256, 0x08000100):  # kCFStringEncodingUTF8
+                return buf.value.decode("utf-8", errors="ignore")
+            return ""
+
+        target = None
+        preferred = ("com.apple.keylayout.ABC", "com.apple.keylayout.US", "com.apple.keylayout.British")
+        src_list = carbon.TISCreateInputSourceList(None, False)
+        if src_list:
+            best_rank = 999
+            count = cf.CFArrayGetCount(src_list)
+            for idx in range(count):
+                s = cf.CFArrayGetValueAtIndex(src_list, idx)
+                sid = _src_id(s)
+                if sid in preferred:
+                    rank = preferred.index(sid)
+                    if rank < best_rank:
+                        best_rank = rank
+                        target = s
+                elif best_rank == 999 and sid.startswith("com.apple.keylayout.") and "Chinese" not in sid:
+                    best_rank = 50
+                    target = s
+            if target:
+                cf.CFRetain(target)
+            cf.CFRelease(src_list)
+
+        if not target:
+            target = carbon.TISCopyCurrentASCIICapableKeyboardInputSource()
+
+        if target:
+            carbon.TISSelectInputSource(target)
+            time.sleep(0.2)
+            carbon.TISSelectInputSource(target)
+            cf.CFRelease(target)
         keep_ascii = os.environ.get("ACMCP_KEEP_FOCUS") == "1"
         if keep_ascii:
             if prev:
@@ -250,14 +308,17 @@ def _send_keys(text: str) -> None:
 
 def _wrap(code: str) -> str:
     out = str(OUT).replace("\\", "/")
-    return f"""(defun _mcp_main () {code})
+    started = str(STARTED).replace("\\", "/")
+    done = str(DONE).replace("\\", "/")
+    return f"""(setq _mcp_s (open "{started}" "w")) (if _mcp_s (close _mcp_s))
+(defun _mcp_main () {code})
 (setq _mcp_r (vl-catch-all-apply '_mcp_main nil))
 (setq _mcp_f (open "{out}" "w"))
 (if (vl-catch-all-error-p _mcp_r)
   (princ (strcat "ERROR: " (vl-catch-all-error-message _mcp_r)) _mcp_f)
   (princ (vl-prin1-to-string _mcp_r) _mcp_f))
 (close _mcp_f)
-(setq _mcp_f (open "{str(DONE)}" "w")) (close _mcp_f)
+(setq _mcp_f (open "{done}" "w")) (close _mcp_f)
 (princ)
 """
 
@@ -282,19 +343,30 @@ def _run_lisp(code: str, timeout: float) -> str:
         raise RuntimeError("AutoCAD is not running: call autocad_target(path) to launch it and open the drawing")
     if not _open_docs():
         raise RuntimeError("no drawing is open (Start tab): call autocad_target(path)")
-    for p in (OUT, DONE):
+    for p in (OUT, STARTED, DONE):
         p.unlink(missing_ok=True)
     lsp_src = _wrap(code)
     try:
         LSP.write_bytes(lsp_src.encode("gb18030"))
     except UnicodeEncodeError:
         LSP.write_text(lsp_src, encoding="utf-8")
-    _send_keys(f'(load "{LSP}")')
+    # Pure ASCII trigger works even on Macs with Chinese usernames or spaces in $HOME!
+    load_cmd = '(load (strcat (getenv "HOME") "/.acmcp/run.lsp"))'
+    _send_keys(load_cmd)
     t0 = time.time()
     last_dlg_chk = t0
+    retried = False
     while time.time() - t0 < timeout:
         if DONE.exists():
             return _read_text_auto(OUT)
+        # Self-heal once if keystroke was swallowed by a third-party IME (Doubao/Sogou) or transient focus lag
+        if not retried and not STARTED.exists() and (time.time() - t0) > 2.8:
+            d = _clear_safe_dialogs()
+            if d:
+                raise TimeoutError(f"AutoCAD is blocked by a dialog {d['buttons']}: {d['text']} -> autocad_dialog(press=...)")
+            if not STARTED.exists() and not DONE.exists():
+                retried = True
+                _send_keys(load_cmd)
         if time.time() - last_dlg_chk > 1.0:
             last_dlg_chk = time.time()
             d = _clear_safe_dialogs()
@@ -635,17 +707,18 @@ def autocad_gui(action: str, text: str = "", x: int = 0, y: int = 0) -> Image:
 
 @mcp.tool()
 def autocad_screenshot() -> Image:
-    """Screenshot of the AutoCAD window (brings it to front)."""
+    """Screenshot of the AutoCAD window (brings it to front, downscaled to <=1920px for MCP stability on 5K/6K Macs)."""
     _osa(f'tell application id "{BUNDLE}" to activate', "delay 0.5")
     png = DIR / "shot.png"
     subprocess.run(["screencapture", "-x", str(png)], check=True, timeout=15)
+    subprocess.run(["sips", "-Z", "1920", str(png)], capture_output=True, timeout=15)
     return Image(path=str(png))
 
 
 if __name__ == "__main__":
-    if "--setup" in sys.argv:  # trust ~/.acmcp so SECURELOAD never prompts
-        _send_keys(f'(setvar "TRUSTEDPATHS" (strcat (getvar "TRUSTEDPATHS") ";{DIR}"))')
-        print("added", DIR, "to TRUSTEDPATHS")
+    if "--setup" in sys.argv:  # trust ~/.acmcp so SECURELOAD never prompts (works even for Chinese $HOME!)
+        _send_keys('(setvar "TRUSTEDPATHS" (strcat (getvar "TRUSTEDPATHS") ";" (getenv "HOME") "/.acmcp"))')
+        print("added ~/.acmcp to TRUSTEDPATHS")
     elif "--selftest" in sys.argv:
         t0 = time.time()
         if len(sys.argv) > 2:

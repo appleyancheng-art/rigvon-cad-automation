@@ -1,0 +1,115 @@
+{
+  "_comment": "Rigvon 沈晨笑标准版 v3.0 — 通用项目配置模板（匿名示范数据，新项目复制此文件并填入 extract_orig_dwg.py 读取的真实坐标）",
+  "project": {
+    "slug": "demo_apartment",
+    "name": "示例城市 · 示范住宅 1-101",
+    "designer": "沈晨笑",
+    "reviewer": "徐月华",
+    "draw_date": "2026-12-12",
+    "cover_date": "2026.12.12",
+    "phone": "联系设计师",
+    "plan_scale": 0.96,
+    "plan_cx": 14850.0,
+    "plan_cy": 9650.0
+  },
+  "outputs": {
+    "dir": "../outputs/demo_apartment"
+  },
+  "bases": {
+    "plan": {
+      "grey_lsp": "./extracted/plan_grey.lsp",
+      "meta_json": "./extracted/plan_meta.json",
+      "orig_center": [0.0, 0.0]
+    },
+    "ceil": {
+      "grey_lsp": "./extracted/ceil_grey.lsp",
+      "color_lsp": "./extracted/ceil_color.lsp",
+      "meta_json": "./extracted/ceil_meta.json",
+      "orig_center": [0.0, 0.0]
+    }
+  },
+  "cabinet": {
+    "title": "智能机柜：三排54位DIN导轨箱",
+    "note": "注：全屋DALI驱动均分接入DALI调光模块双总线，普通开关吊灯走独立开闭模块回路。",
+    "row1": [
+      {"block": "SCX_MOD_2P_VIGI", "label": "照明单片漏保"},
+      {"block": "SCX_MOD_MEANWELL_24V", "label": "24V辅助电源\\PHDR-100-24N"},
+      {"block": "SCX_MOD_HDL_KNX_PSU", "label": "KNX电源模块\\PHDL M/P960.1"},
+      {"block": "SCX_MOD_HDL_DALI", "label": "DALI调光模块1\\PHDL M/DALI.1.03C"},
+      {"block": "SCX_MOD_HDL_DALI", "label": "DALI调光模块2\\PHDL M/DALI.1.03C"},
+      {"block": "SCX_MOD_YCZNWL_GW", "label": "KNX融合网关\\PYcznwl AI"}
+    ],
+    "row2": [
+      {"block": "SCX_MOD_DR_RELAY", "label": "开闭模块1\\P雷特 DR"}
+    ]
+  },
+  "system_diagram": {
+    "ceiling_led_drivers": 6,
+    "wood_led_drivers": 8,
+    "dr_relay_count": 1
+  },
+  "hubs": {
+    "power_box": {"pt": [4800.0, -400.0], "rot": 1.5708},
+    "smart_box": {"pt": [2600.0, 900.0], "rot": 0.0},
+    "weak_box": {"pt": [-1200.0, 2200.0], "rot": 1.5708},
+    "ac_hatches": {
+      "K1": [-3200.0, 400.0],
+      "K2": [600.0, -300.0],
+      "K3": [4200.0, 1700.0]
+    }
+  },
+  "room_labels": [
+    {"text": "客厅", "pt": [600.0, 1800.0]},
+    {"text": "主卧", "pt": [-3400.0, 1800.0]},
+    {"text": "玄关", "pt": [3200.0, -400.0]}
+  ],
+  "panels": [
+    {"id": "p_ent", "keys": 4, "pt": [3200.0, -800.0], "rot": 0.0},
+    {"id": "p_liv", "keys": 8, "pt": [2300.0, 2200.0], "rot": 0.0},
+    {"id": "p_mbed", "keys": 8, "pt": [-2200.0, 1500.0], "rot": 0.0}
+  ],
+  "sensors": [
+    {"id": "s_ent", "pt": [3900.0, 100.0]}
+  ],
+  "curtains": [
+    {"id": "c_liv", "kind": "open", "pt": [1200.0, 3800.0], "rot": 0.0},
+    {"id": "c_mbed", "kind": "roller", "pt": [-3400.0, 3800.0], "rot": 0.0}
+  ],
+  "spots_75": [
+    [-3200.0, 1800.0], [-2200.0, 1800.0],
+    [600.0, 1200.0], [1800.0, 1200.0],
+    [4200.0, 2800.0]
+  ],
+  "spots_55": [
+    [600.0, 2400.0], [1800.0, 2400.0]
+  ],
+  "grilles": [
+    {"pt": [-200.0, 1800.0], "rot": 0.0}
+  ],
+  "chandeliers": [
+    [600.0, -1800.0]
+  ],
+  "leds_ceiling": [
+    {"kind": "RECT", "p1": [-4000.0, 1000.0], "p2": [-2000.0, 3200.0], "start_pt": [-2000.0, 1000.0]},
+    {"kind": "RECT", "p1": [-400.0, 600.0], "p2": [2200.0, 3200.0], "start_pt": [600.0, 600.0]}
+  ],
+  "leds_wood": [
+    {"p1": [-4200.0, 1200.0], "p2": [-4200.0, 3000.0]}
+  ],
+  "routes": {
+    "p003_cat6": [[-1200.0, 2200.0], [-1200.0, 900.0], [2600.0, 900.0]],
+    "p003_knx_segments": [
+      {"from": "smart_box", "to": "p_liv", "pts": [[2300.0, 900.0], [2300.0, 2200.0]]},
+      {"from": "p_liv", "to": "c_liv", "horiz_first": false},
+      {"from": "c_liv", "to": "p_mbed", "horiz_first": true},
+      {"from": "p_mbed", "to": "c_mbed", "horiz_first": true},
+      {"from": "smart_box", "to": "s_ent", "pts": [[2920.0, 900.0], [2920.0, 100.0], [3900.0, 100.0]]},
+      {"from": "s_ent", "to": "p_ent", "horiz_first": false}
+    ],
+    "p005_chains": [
+      {"hatch": "K1", "offset": 75.0, "pts": [[-3200.0, 400.0], [-3200.0, 1800.0], [-2200.0, 1800.0]]},
+      {"hatch": "K2", "offset": 75.0, "pts": [[600.0, -300.0], [600.0, 1200.0], [1800.0, 1200.0], [1800.0, 2400.0], [600.0, 2400.0], [-200.0, 2400.0], [-200.0, 1800.0]]},
+      {"hatch": "K3", "offset": 75.0, "pts": [[4200.0, 1700.0], [4200.0, 2800.0]]}
+    ]
+  }
+}

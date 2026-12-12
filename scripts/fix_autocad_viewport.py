@@ -10,22 +10,31 @@ leaving a large empty slate-grey (#3a4453) dead zone on the right side.
 This tool calculates the exact available canvas width between the left edge of
 the inner AXSplitGroup and the right inspector pane (whether expanded at ~236px
 or collapsed at ~24px) and snaps AXSplitter.value to match, restoring 100%
-Retina viewport width with zero ViewCube clipping.
+Retina viewport width with zero ViewCube clipping and without stealing focus.
 
 Usage:
-  python3 scripts/fix_autocad_viewport.py          # Fix once right now
-  python3 scripts/fix_autocad_viewport.py --watch  # Keep auto-fixing on resize/fullscreen
+  python3 scripts/fix_autocad_viewport.py                  # Fix once right now
+  python3 scripts/fix_autocad_viewport.py --watch          # Auto-fix live on resize/fullscreen
+  python3 scripts/fix_autocad_viewport.py --install-agent  # Install & start macOS LaunchAgent
+  python3 scripts/fix_autocad_viewport.py --status         # Check LaunchAgent status & recent log
+  python3 scripts/fix_autocad_viewport.py --uninstall-agent
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import plistlib
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 BUNDLE = "com.autodesk.AutoCAD2026"
+AGENT_LABEL = "com.rigvon.autocad-viewport-guard"
+AGENT_PLIST = Path.home() / "Library" / "LaunchAgents" / f"{AGENT_LABEL}.plist"
+AGENT_LOG = Path.home() / "Library" / "Logs" / "rigvon-autocad-viewport-guard.log"
+AGENT_SCRIPT = Path.home() / "Library" / "Application Support" / "Rigvon" / "autocad_viewport_guard.py"
 
 JXA_FIX = r"""
 (() => {
@@ -87,12 +96,15 @@ JXA_FIX = r"""
 
 
 def fix_once(timeout: float = 10.0) -> dict:
-    res = subprocess.run(
-        ["osascript", "-l", "JavaScript", "-e", JXA_FIX],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+    try:
+        res = subprocess.run(
+            ["osascript", "-l", "JavaScript", "-e", JXA_FIX],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return {"status": "error", "error": f"osascript timed out after {timeout}s"}
     out = res.stdout.strip()
     if res.returncode != 0:
         err = res.stderr.strip()
@@ -108,38 +120,151 @@ def is_autocad_running() -> bool:
     return res.returncode == 0
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Fix AutoCAD 2026 Mac right-side grey viewport gap.")
-    ap.add_argument("--watch", action="store_true", help="Continuously watch and auto-fix on resize/fullscreen")
-    ap.add_argument("--interval", type=float, default=0.6, help="Poll interval in seconds for --watch (default 0.6)")
-    args = ap.parse_args()
+def is_autocad_frontmost() -> bool:
+    try:
+        front = subprocess.check_output(["lsappinfo", "front"], text=True, timeout=2).strip()
+        if not front:
+            return False
+        info = subprocess.check_output(
+            ["lsappinfo", "info", "-only", "bundleid", front], text=True, timeout=2
+        )
+        return BUNDLE in info
+    except Exception:
+        return True
 
-    if not args.watch:
-        r = fix_once()
-        print(json.dumps(r, ensure_ascii=False, indent=2))
-        return 0 if r.get("status") in ("ok", "not_running", "no_window") else 1
 
-    print(f"Watching AutoCAD 2026 viewport splitter every {args.interval:.2f}s (Ctrl+C to stop)...", flush=True)
+def install_agent(interval: float) -> int:
+    AGENT_PLIST.parent.mkdir(parents=True, exist_ok=True)
+    AGENT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    AGENT_SCRIPT.parent.mkdir(parents=True, exist_ok=True)
+    # Copy script out of ~/Desktop (which macOS TCC blocks for launchd agents)
+    AGENT_SCRIPT.write_text(Path(__file__).resolve().read_text(encoding="utf-8"), encoding="utf-8")
+    # Clear stale log so status reflects fresh run
+    AGENT_LOG.write_text("", encoding="utf-8")
+    python_bin = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable
+    plist_data = {
+        "Label": AGENT_LABEL,
+        "ProgramArguments": [python_bin, str(AGENT_SCRIPT), "--watch", "--interval", str(interval)],
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ProcessType": "Background",
+        "StandardOutPath": str(AGENT_LOG),
+        "StandardErrorPath": str(AGENT_LOG),
+    }
+    with AGENT_PLIST.open("wb") as f:
+        plistlib.dump(plist_data, f)
+
+    uid = str(os.getuid())
+    domain = f"gui/{uid}"
+    subprocess.run(["launchctl", "bootout", f"{domain}/{AGENT_LABEL}"], capture_output=True)
+    res = subprocess.run(["launchctl", "bootstrap", domain, str(AGENT_PLIST)], capture_output=True, text=True)
+    if res.returncode != 0:
+        print(f"Failed to bootstrap LaunchAgent: {res.stderr.strip() or res.stdout.strip()}", file=sys.stderr)
+        return 1
+    subprocess.run(["launchctl", "kickstart", "-k", f"{domain}/{AGENT_LABEL}"], capture_output=True)
+    print(f"Installed & started LaunchAgent: {AGENT_PLIST}")
+    print(f"Installed script copy: {AGENT_SCRIPT}")
+    print(f"Log file: {AGENT_LOG}")
+    return 0
+
+
+def uninstall_agent() -> int:
+    uid = str(os.getuid())
+    subprocess.run(["launchctl", "bootout", f"gui/{uid}/{AGENT_LABEL}"], capture_output=True)
+    if AGENT_PLIST.exists():
+        AGENT_PLIST.unlink()
+        print(f"Removed LaunchAgent: {AGENT_PLIST}")
+    else:
+        print("LaunchAgent was not installed.")
+    if AGENT_SCRIPT.exists():
+        AGENT_SCRIPT.unlink()
+    return 0
+
+
+def agent_status() -> int:
+    uid = str(os.getuid())
+    res = subprocess.run(["launchctl", "print", f"gui/{uid}/{AGENT_LABEL}"], capture_output=True, text=True)
+    print(f"Plist exists: {AGENT_PLIST.exists()} ({AGENT_PLIST})")
+    if res.returncode == 0:
+        for line in res.stdout.splitlines():
+            if any(k in line for k in ("state =", "pid =", "last exit code", "runs =")):
+                print(" ", line.strip())
+    else:
+        print("LaunchAgent not loaded.")
+    if AGENT_LOG.exists():
+        lines = AGENT_LOG.read_text(errors="replace").splitlines()[-12:]
+        print("--- Recent log ---")
+        print("\n".join(lines))
+    return 0
+
+
+def watch_loop(interval: float) -> int:
+    print(
+        f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] AutoCAD viewport guard started "
+        f"(active={interval:.2f}s, bg=3.0s, idle=4.0s)",
+        flush=True,
+    )
+    last_err = ""
+    was_running = False
     try:
         while True:
-            if is_autocad_running():
-                r = fix_once()
-                if r.get("status") == "ok":
-                    for w in r.get("windows", []):
-                        if w.get("changed"):
-                            print(
-                                f"[{time.strftime('%H:%M:%S')}] Fixed {w['window']} "
-                                f"(win={w['win_size'][0]}x{w['win_size'][1]}): "
-                                f"splitter {w['before']} -> {w['after']}",
-                                flush=True,
-                            )
-                elif r.get("status") == "error":
-                    print(f"[{time.strftime('%H:%M:%S')}] Error: {r.get('error')}", file=sys.stderr, flush=True)
-                    time.sleep(2.0)
-            time.sleep(args.interval)
+            running = is_autocad_running()
+            if not running:
+                was_running = False
+                time.sleep(4.0)
+                continue
+
+            front = is_autocad_frontmost()
+            r = fix_once()
+            status = r.get("status")
+            if status == "ok":
+                last_err = ""
+                if not was_running:
+                    print(f"[{time.strftime('%H:%M:%S')}] Attached to AutoCAD 2026 ({len(r.get('windows', []))} doc window(s))", flush=True)
+                    was_running = True
+                for w in r.get("windows", []):
+                    if w.get("changed"):
+                        print(
+                            f"[{time.strftime('%H:%M:%S')}] Fixed {w['window']} "
+                            f"(win={w['win_size'][0]}x{w['win_size'][1]}): "
+                            f"splitter {w['before']} -> {w['after']}",
+                            flush=True,
+                        )
+            elif status == "error":
+                err = str(r.get("error", ""))
+                if err != last_err:
+                    print(f"[{time.strftime('%H:%M:%S')}] Error: {err}", file=sys.stderr, flush=True)
+                    last_err = err
+                time.sleep(5.0)
+                continue
+
+            time.sleep(interval if front else 3.0)
     except KeyboardInterrupt:
         print("\nStopped.", flush=True)
         return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Fix AutoCAD 2026 Mac right-side grey viewport gap.")
+    ap.add_argument("--watch", action="store_true", help="Continuously watch and auto-fix on resize/fullscreen")
+    ap.add_argument("--interval", type=float, default=0.7, help="Active poll interval in seconds (default 0.7)")
+    ap.add_argument("--install-agent", action="store_true", help="Install & start macOS user LaunchAgent")
+    ap.add_argument("--uninstall-agent", action="store_true", help="Stop & remove macOS user LaunchAgent")
+    ap.add_argument("--status", action="store_true", help="Show LaunchAgent status & recent log")
+    args = ap.parse_args()
+
+    if args.install_agent:
+        return install_agent(args.interval)
+    if args.uninstall_agent:
+        return uninstall_agent()
+    if args.status:
+        return agent_status()
+    if args.watch:
+        return watch_loop(args.interval)
+
+    r = fix_once()
+    print(json.dumps(r, ensure_ascii=False, indent=2))
+    return 0 if r.get("status") in ("ok", "not_running", "no_window") else 1
 
 
 if __name__ == "__main__":

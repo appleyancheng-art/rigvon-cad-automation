@@ -104,5 +104,5 @@ ACMCP_BUNDLE_ID = "com.autodesk.AutoCAD2026"
 8. **弹窗点击需先激活 AutoCAD**：`server.py` 的 `autocad_dialog(press=...)` 已修复为点击前先 `activate` AutoCAD，防止后台状态下「不保存」点击失效。
 9. **右侧大面积深灰黑边异常**：并非脚本损坏，是 AutoCAD 面板状态异常；在 AutoCAD 顶部菜单执行「**窗口 → 重置选项板**」即可瞬时恢复全宽画布。
 10. **批量出图必须单次串行 `_.-PLOT`**：将全部页的 `_.-PLOT` 放进一次 `run_lisp` 中串行执行，避免多次焦点切换和弹窗中断。
-11. **AutoCAD 2026 (`25.1.60.211`) 在 macOS 26/27 (Tahoe) 下拉大/全屏右侧大灰块**：实测根因是 `NSSplitView` 内层水平分割条（`AXSplitter`）在启动、拖拽变宽或进出全屏时不会自动更新偏移量，导致画布宽度被锁死在旧值（如 `540px` 或 `1167px`）。运行 `python3 scripts/fix_autocad_viewport.py`（或 `--watch` 后台守护）即可在 0.2s 内无损对齐全屏 Retina 画布；官方根治版本为 AutoCAD for Mac 2026.1+。
+11. **AutoCAD 2026 (`25.1.60.211`) 在 macOS 26/27 (Tahoe) 下拉大/全屏右侧大灰块**：实测根因是 `NSSplitView` 内层水平分割条（`AXSplitter`）在启动、拖拽变宽或进出全屏时不会自动更新偏移量，导致画布宽度被锁死在旧值（如 `540px` 或 `1167px`）。运行 `bash tools/autocad_viewport_guard/install.sh` 可安装原生 Apple Silicon 菜单栏常驻守护 `~/Applications/AutoCAD视口守护.app`（支持开机自启、`AXObserver` 事件驱动、AutoCAD 未运行时 0 占用），临时单次修复也可用 `python3 scripts/fix_autocad_viewport.py`；官方根治版本为 AutoCAD for Mac 2026.1+。
 12. **AppleScript `-1719` 需区分权限与启动期**：AutoCAD 重启瞬间 `menu bar 1` 尚未就绪也会抛出 `-1719`（无效的索引），`autocad-mac-mcp/server.py` 已修正为仅在错误文本包含 `"不允许辅助访问"` 或 `"not allowed assistive access"` 时报错提示重授辅助功能权限。

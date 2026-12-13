@@ -1,4 +1,4 @@
-# 睿光智能 CAD 施工对接图自动化（内部分发生产版 v3.1）
+# 睿光智能 CAD 施工对接图自动化（内部分发生产版 v3.2）
 
 > **更新日期**：`2026-12-13` ｜ **分发仓库**：`https://github.com/appleyancheng-art/rigvon-cad-automation`
 
@@ -27,8 +27,8 @@
 2. **严禁手搓画图、严禁绕过引擎用 `ezdxf` / `AcCoreConsole` 重绘母版块**：严禁在空白图或客户原图里手画图框、图例、标题栏、电箱、面板、灯具或自造 `SCX_*` / `XH_*` 假块！必须走内置 39 块母版 `templates/rigvon_scx_standard.dwg` 与统一引擎 `engine/scx_project_runner.py`。
 3. **强制 5 步流水线（内置 `<1s` 零交叉自动布线 + 五门禁硬质检）**：
    - 第 1 步：`engine/extract_orig_dwg.py --inspect` 勘察客户原始 `.dwg` 的平面/天花区域；
-   - 第 2 步：`engine/extract_orig_dwg.py --extract` 提取 `0.05mm` 极细灰阶底图（含 `_base_ss` 绑定与 1 层嵌套块展开）、带 500/1000mm 坐标标尺的 `plan_grid.png` / `ceil_grid.png` 及矢量候选点 `<name>_candidates.json`；
-   - 第 3 步：参照 `examples/project_spec.example.json` 填写 `project_spec.json`（**`routes` 留空 `{}`** 直接交给 `engine/scx_auto_router.py` 自动求解零交叉布线，禁止多轮手写 `refine_routes*.py`！）；
-   - 第 4 步：运行 `engine/scx_project_runner.py --spec <json> --preview-only`，**五门禁硬质检（交叉 / 压设备 / 端点缝隙 / 100% 工程覆盖 / 电箱不重叠不超框）必须全为 `0 / 0 / 0 / 0 / 0`** 并读图复核 `preview_P003..P006.png`；
-   - 第 5 步：运行 `engine/scx_project_runner.py --spec <json>` 实机成图，读图验收自动生成的 180/450 DPI `*_qa/*.png` 后再交付。
+   - 第 2 步：`engine/extract_orig_dwg.py --extract` 提取 `0.05mm` 极细灰阶底图（支持 `--crop-walls` 裁外框、`--exclude-layers` 剥旧层、`--keep-orig-icons` 量测原图标框）、带标尺网格图及含 `other_objects`（`IMAGE/OLE2FRAME`）的 `<name>_candidates.json`；
+   - 第 3 步：参照 `examples/project_spec.example.json` 填写 `project_spec.json`（**`routes` 留空 `{}`** 直接交给 `engine/scx_auto_router.py` 非均匀精确网格自动求解零交叉零波折布线，支持 P007 木作回路与 P009 网络监控专页）；
+   - 第 4 步：运行 `engine/scx_project_runner.py --spec <json> --preview-only`，**五门禁硬质检（交叉含单线 180° 自重叠 / 压设备 / 端点缝隙 / 100% 覆盖 / 电箱不重叠不超框）全为 `0 / 0 / 0 / 0 / 0` 且末端波折为 `0`**；
+   - 第 5 步：运行 `engine/scx_project_runner.py --spec <json>`（可按需加 `--no-pdf` 或 `--keep-orig-icons`）多行 staged `.lsp` 极速写盘并通过实机 **Gate 6（`EXTMIN/EXTMAX`）** 后视觉验收交付。
 4. **Mac AutoCAD 铁律**：保持 `METALMODE = 1`（严禁设 `0` 造成缩放汉字乱码）；**严禁设置 `BACKGROUNDPLOT` 或 `FILEDIA = 0`**；不要用命令行 `_.-INSERT`。

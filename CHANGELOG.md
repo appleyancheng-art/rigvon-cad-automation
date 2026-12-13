@@ -4,6 +4,29 @@
 
 ---
 
+## [v3.2] - 2026-12-13
+
+- **全量落地 60 射灯外部实战测试 15 项缺陷与新特性（`#01–#15`）**：
+  - **P0 级严重问题根治（`#01–#04`）**：
+    - `#01`：`scx_project_runner.py` 在 `orig_center` 缺省或为 `[0,0]` 时自动回退读取 `meta_json["orig_center"]`，并在 `cad_engine.py` 新增实机 **Gate 6（`verify_extents` / `EXTMIN & EXTMAX`）** 阻断底图漂移；
+    - `#02`：`cad_engine.py` 重写 `flush()`，改为逐行输出至多行 staged `.lsp`（`~/.acmcp/stages/_flush_all.lsp`）并单次 `(load ...)`，彻底根除 44KB 单行拼接引发的 120s 假死超时；
+    - `#03`：`scx_auto_router.py` 升级为**非均匀精确端口注入正交网格** + 2 点/3 点直连快路径 + `remove_collinear_hairpins()` 与 `straighten_terminal_jogs()` 后处理，并在 `scx_builder.py` 新增 `find_terminal_doglegs()` 检测（实测 60 射灯全 10 页末端波折 `0` 处）；
+    - `#04`：`extract_orig_dwg.py` 与 `scx_project_runner.py` 取消 P008 天花底图亮黄 `ACI 40` 硬编码（`_ensure_thin_base_lsp()` 同步清洗旧提取文件），P008 统一采用灰阶天花底图 `SCX_BASE_CEIL_GREY`。
+  - **P1 级布线与门禁升级（`#05–#09`）**：
+    - `#05`：`auto_route_star_planar()` 同侧多路端口按目标相对机箱方位角单调排序，消除出箱口交叉与大绕远；
+    - `#06`：`OrthogonalGridRouter` 连续障碍膨胀加密安全余量 + KNX 自由边自动试探，杜绝紧邻检修口擦边压设备；
+    - `#07`：`auto_route_p006_loops()` 改为曼哈顿距离**由短到长**布线、单边超 4 路自动收窄间距并多侧溢出防穿心（实测单检修口 7 路 0 交叉 0 穿心），且 `chandeliers` 兼容 `{"pt": [x, y], "hatch": "K4"}`；
+    - `#08`：`find_ortho_crossings()` 新增**单条多段线 180° 共线自重叠**硬拦截；P005 首灯落入检修口边宽内直接对齐出线取消微台阶，并对倾斜天花行做 `<=44mm` 平滑与末灯防折返；
+    - `#09`：P007 木作灯带默认复用 P006 无交叉回路布线器，自动补齐 `K1..Kn` 检修口、`SCX_LED_START_DOT`、天蓝色 `RVV 3*0.75` 回路线、图例、离线预览 `preview_P007.png` 与五门禁质检（支持 `wood_loops: false` 关闭）。
+  - **P2 级提取器与体验优化（`#10–#13`）**：
+    - `#10`：`extract_orig_dwg.py` 新增 `--crop-walls` 自动裁外图框、`--exclude-layers` 剥旧图标层、展开几何中心归窗（修复远程基点块漏检），并同步捕获 `IMAGE / OLE2FRAME / SPLINE / ELLIPSE / HATCH / SOLID` 写入 `candidates.json["other_objects"]` 防止室外 PoE 监控等图片图标静默蒸发；
+    - `#11`：P002 系统图动态省略 `4键面板×0` 及数量为 `0` 的窗帘电机类型，并自动收齐 EIB 横总线末端；
+    - `#12`：P008 `draw_p008_auto_dims()` 增加实墙线段遮挡校验杜绝跨房间标注，并对 `<350mm` 超近双灯数字错层防挤；
+    - `#13`：`scx_project_runner.py` 新增 `--no-pdf` 参数（仅出可编辑 `.dwg` + 实机 Gate 6 核查）；`setup.sh` 检测到已有 `~/.codex/config.toml` 路径变更或缺少 `--python ">=3.11"` 时自动备份并原地更新。
+  - **新特性落地（`#14–#15`）**：
+    - `#14`：新增 **`--keep-orig-icons` 模式**（`extract_orig_dwg.py` 量测原图标外框 + `scx_project_runner.py` 保留原图设备图标样式与位置，仅叠加六门禁零交叉零波折布线与 P000/P001/P002）；
+    - `#15`：新增按需专页 **「网络与监控弱电布线图」（`P009`，有插座图顺延 `P010`）**：`auto_route_network_balanced()` 从弱电机柜左/下/右三面均衡拉出 `CAT6 六类网线`（接入吸顶 AP / 室外 PoE 监控 / 智能机柜并沿线标注），室内无线监控仅标 `预留220V电源`，全点位加 `r=480mm` 红圈高亮定位并纳入五门禁 QA 与 `preview_P009.png`。
+
 ## [v3.1] - 2026-12-13
 
 - **全面落地两台外部 Mac（Codex + 豆包桌面端）实战外测复盘修复**：

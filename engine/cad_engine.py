@@ -419,17 +419,59 @@ class RigvonCadSession:
         return int(res.strip())
 
     def flush(self, chunk_size: int = 180, regen: bool = True) -> int:
-        total = 0
-        for i in range(0, len(self._forms), chunk_size):
-            batch = self._forms[i:i + chunk_size]
-            regen_cmd = '(command "_.REGEN")' if (regen and i + chunk_size >= len(self._forms)) else ""
-            res = server.run_lisp(
-                f'(setq _c 0) (foreach _x (list {" ".join(batch)}) (if _x (setq _c (1+ _c)))) {regen_cmd} _c',
-                timeout=120,
-            )
-            total += int(res.strip())
+        """Write all queued AutoLISP (entmake ...) forms to a multi-line staged .lsp and load in ONE call.
+
+        Replaces legacy single-line `(foreach _x (list ...))` concatenation that produced 44KB lines
+        and caused AutoCAD for Mac to hang 120s on 1000+ entities. Multi-line staged `(load ...)`
+        writes 1000+ entities reliably in ~3 seconds with 0 failures.
+        """
+        _ = chunk_size  # kept for backward signature compatibility
+        if not self._forms:
+            return 0
+        stages_dir = Path.home() / ".acmcp" / "stages"
+        stages_dir.mkdir(parents=True, exist_ok=True)
+        flush_lsp = stages_dir / "_flush_all.lsp"
+        lines = ["(setq _flush_c 0)"]
+        for form in self._forms:
+            lines.append(f"(if {form} (setq _flush_c (1+ _flush_c)))")
+        if regen:
+            lines.append('(command "_.REGEN")')
+        lines.append("_flush_c")
+        flush_lsp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        res = server.run_lisp(
+            '(setq _flush_c 0) (load (strcat (getenv "HOME") "/.acmcp/stages/_flush_all.lsp")) _flush_c',
+            timeout=180,
+        )
         self._forms.clear()
-        return total
+        return int(res.strip())
+
+    def verify_extents(
+        self,
+        expected_max_x: float,
+        expected_max_y: float,
+        pad: float = 250.0,
+    ) -> tuple[bool, str, tuple[float, float, float, float]]:
+        """Live AutoCAD Gate 6: ZOOM _E and verify EXTMIN/EXTMAX stay strictly inside drawing sheets."""
+        raw = server.run_lisp(
+            '(command "_.ZOOM" "_E") '
+            '(setq _mn (getvar "EXTMIN") _mx (getvar "EXTMAX")) '
+            '(strcat (rtos (car _mn) 2 1) "," (rtos (cadr _mn) 2 1) "," '
+            '(rtos (car _mx) 2 1) "," (rtos (cadr _mx) 2 1))',
+            timeout=60,
+        )
+        vals = [float(x) for x in raw.strip().strip('"').split(",")]
+        mnx, mny, mxx, mxy = vals[0], vals[1], vals[2], vals[3]
+        ok = (
+            mnx >= -pad
+            and mny >= -pad
+            and mxx <= expected_max_x + pad
+            and mxy <= expected_max_y + pad
+        )
+        msg = (
+            f"EXTMIN=({mnx:.1f}, {mny:.1f}) EXTMAX=({mxx:.1f}, {mxy:.1f}) "
+            f"vs expected [0..{expected_max_x:.0f}, 0..{expected_max_y:.0f}]"
+        )
+        return ok, msg, (mnx, mny, mxx, mxy)
 
     def save_and_export_batch(
         self,

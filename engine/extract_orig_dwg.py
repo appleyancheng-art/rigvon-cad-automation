@@ -121,10 +121,8 @@ def _dump_dwg_via_autocad(dwg_path: Path, out_tsv: Path) -> None:
            (setq _sx (if (assoc 41 _e) (cdr (assoc 41 _e)) 1.0))
            (setq _sy (if (assoc 42 _e) (cdr (assoc 42 _e)) 1.0))
            (setq _rot (if (assoc 50 _e) (cdr (assoc 50 _e)) 0.0))
-           (princ (strcat "INSERT\\t" _lay "\\t" (itoa _col) "\\t" (_s (car _p1)) "," (_s (cadr _p1)) "\\t" _bn "\\t" (_s _sx) "," (_s _sy) "," (_s _rot) "\\n") _f)
-           (setq _n (1+ _n))
-           ;; Expand 1-level block geometry (doors, walls, furniture, fixtures inside renovation DWG blocks)
-           (setq _bdef (tblobjname "BLOCK" _bn))
+           ;; Expand 1-level block geometry FIRST so we also capture real geometry bbox for remote-basepoint blocks!
+           (setq _bdef (tblobjname "BLOCK" _bn) _has_gb nil _gx1 1e18 _gy1 1e18 _gx2 -1e18 _gy2 -1e18)
            (if (and _bdef (= (abs _sx) (abs _sy)) (< (abs _sx) 100.0))
              (progn
                (setq _cs (cos _rot) _sn (sin _rot) _bx0 (car _p1) _by0 (cadr _p1) _be (entnext _bdef) _bc 0)
@@ -137,12 +135,14 @@ def _dump_dwg_via_autocad(dwg_path: Path, out_tsv: Path) -> None:
                           _y1 (+ _by0 (+ (* (car _q1) _sx _sn) (* (cadr _q1) _sy _cs)))
                           _x2 (+ _bx0 (- (* (car _q2) _sx _cs) (* (cadr _q2) _sy _sn)))
                           _y2 (+ _by0 (+ (* (car _q2) _sx _sn) (* (cadr _q2) _sy _cs))))
+                    (setq _has_gb T _gx1 (min _gx1 _x1 _x2) _gy1 (min _gy1 _y1 _y2) _gx2 (max _gx2 _x1 _x2) _gy2 (max _gy2 _y1 _y2))
                     (princ (strcat "LINE\\t" _lay "\\t" (itoa _col) "\\t" (_s _x1) "," (_s _y1) "\\t" (_s _x2) "," (_s _y2) "\\n") _f)
                     (setq _n (1+ _n)))
                    ((= _bt "CIRCLE")
                     (setq _q1 (cdr (assoc 10 _bed)) _br (* (cdr (assoc 40 _bed)) (abs _sx)))
                     (setq _x1 (+ _bx0 (- (* (car _q1) _sx _cs) (* (cadr _q1) _sy _sn)))
                           _y1 (+ _by0 (+ (* (car _q1) _sx _sn) (* (cadr _q1) _sy _cs))))
+                    (setq _has_gb T _gx1 (min _gx1 (- _x1 _br)) _gy1 (min _gy1 (- _y1 _br)) _gx2 (max _gx2 (+ _x1 _br)) _gy2 (max _gy2 (+ _y1 _br)))
                     (princ (strcat "CIRCLE\\t" _lay "\\t" (itoa _col) "\\t" (_s _x1) "," (_s _y1) "\\t" (_s _br) "\\n") _f)
                     (setq _n (1+ _n)))
                    ((= _bt "LWPOLYLINE")
@@ -153,13 +153,43 @@ def _dump_dwg_via_autocad(dwg_path: Path, out_tsv: Path) -> None:
                           (setq _lx (car (cdr _bg)) _ly (cadr (cdr _bg)))
                           (setq _wx (+ _bx0 (- (* _lx _sx _cs) (* _ly _sy _sn)))
                                 _wy (+ _by0 (+ (* _lx _sx _sn) (* _ly _sy _cs))))
+                          (setq _has_gb T _gx1 (min _gx1 _wx) _gy1 (min _gy1 _wy) _gx2 (max _gx2 _wx) _gy2 (max _gy2 _wy))
                           (setq _bpts (strcat _bpts (if (= _bpts "") "" ";") (_s _wx) "," (_s _wy))))))
                     (if (/= _bpts "")
                       (progn
                         (princ (strcat "LWPOLYLINE\\t" _lay "\\t" (itoa _col) "\\t" _bcl "\\t" _bpts "\\n") _f)
                         (setq _n (1+ _n)))))
                  )
-                 (setq _be (entnext _be) _bc (1+ _bc))))))
+                 (setq _be (entnext _be) _bc (1+ _bc)))))
+           (setq _gb_s (if _has_gb (strcat (_s _gx1) "," (_s _gy1) "," (_s _gx2) "," (_s _gy2)) ""))
+           (princ (strcat "INSERT\\t" _lay "\\t" (itoa _col) "\\t" (_s (car _p1)) "," (_s (cadr _p1)) "\\t" _bn "\\t" (_s _sx) "," (_s _sy) "," (_s _rot) "\\t" _gb_s "\\n") _f)
+           (setq _n (1+ _n)))
+          ((member _t '("IMAGE" "OLE2FRAME" "SPLINE" "ELLIPSE" "HATCH" "SOLID" "3DFACE" "WIPEOUT"))
+           ;; Capture non-standard / raster / camera / spline icons so NOTHING silently vanishes!
+           (setq _ox1 1e18 _oy1 1e18 _ox2 -1e18 _oy2 -1e18 _ohas nil)
+           (if (= _t "IMAGE")
+             (progn
+               (setq _ip (cdr (assoc 10 _e)) _u (cdr (assoc 11 _e)) _v (cdr (assoc 12 _e)) _sz (cdr (assoc 13 _e)))
+               (if (and _ip _u _v _sz)
+                 (progn
+                   (setq _w1 (* (car _u) (car _sz)) _w2 (* (cadr _u) (car _sz))
+                         _h1 (* (car _v) (cadr _sz)) _h2 (* (cadr _v) (cadr _sz)))
+                   (setq _c0x (car _ip) _c0y (cadr _ip)
+                         _c1x (+ _c0x _w1) _c1y (+ _c0y _w2)
+                         _c2x (+ _c0x _h1) _c2y (+ _c0y _h2)
+                         _c3x (+ _c0x _w1 _h1) _c3y (+ _c0y _w2 _h2))
+                   (setq _ox1 (min _c0x _c1x _c2x _c3x) _oy1 (min _c0y _c1y _c2y _c3y)
+                         _ox2 (max _c0x _c1x _c2x _c3x) _oy2 (max _c0y _c1y _c2y _c3y) _ohas T))))
+             (foreach _og _e
+               (if (and (member (car _og) '(10 11 12 13 14)) (listp (cdr _og)) (>= (length (cdr _og)) 2))
+                 (progn
+                   (setq _px (car (cdr _og)) _py (cadr (cdr _og)))
+                   (if (and (numberp _px) (numberp _py))
+                     (setq _ox1 (min _ox1 _px) _oy1 (min _oy1 _py) _ox2 (max _ox2 _px) _oy2 (max _oy2 _py) _ohas T))))))
+           (if _ohas
+             (progn
+               (princ (strcat "OTHER\\t" _lay "\\t" (itoa _col) "\\t" _t "\\t" (_s _ox1) "," (_s _oy1) "," (_s _ox2) "," (_s _oy2) "\\n") _f)
+               (setq _n (1+ _n)))))
         )
         (setq _i (1+ _i))))
     (close _f)
@@ -250,8 +280,23 @@ def _parse_tsv(tsv_path: Path) -> list[dict]:
                     parts = cols[5].split(",")
                     if len(parts) >= 3:
                         rot = float(parts[2])
-                ents.append({"t": "INSERT", "lay": lay, "col": col, "c": (x, y), "bn": bn, "rot": rot,
-                             "bbox": (x, y, x, y)})
+                bbox = (x, y, x, y)
+                gc = (x, y)
+                if len(cols) > 6 and cols[6].count(",") == 3:
+                    gx1, gy1, gx2, gy2 = map(float, cols[6].split(","))
+                    if (gx2 - gx1) < 50000 and (gy2 - gy1) < 50000:
+                        bbox = (gx1, gy1, gx2, gy2)
+                        gc = (0.5 * (gx1 + gx2), 0.5 * (gy1 + gy2))
+                ents.append({"t": "INSERT", "lay": lay, "col": col, "c": gc, "insert_pt": (x, y), "bn": bn, "rot": rot,
+                             "bbox": bbox})
+            elif et == "OTHER":
+                otype = cols[3].strip()
+                ox1, oy1, ox2, oy2 = map(float, cols[4].split(","))
+                if (ox2 - ox1) > 1e6 or (oy2 - oy1) > 1e6:
+                    continue
+                ents.append({"t": "OTHER", "otype": otype, "lay": lay, "col": col,
+                             "c": (0.5 * (ox1 + ox2), 0.5 * (oy1 + oy2)),
+                             "bbox": (ox1, oy1, ox2, oy2)})
         except Exception:
             continue
     return ents
@@ -364,23 +409,70 @@ def _render_overview(ents: list[dict], clusters: list[dict], out_png: Path) -> N
     print(f"Saved cluster overview map -> {out_png}")
 
 
+def _crop_window_to_walls(
+    ents: list[dict],
+    window: tuple[float, float, float, float],
+    margin: float = 650.0,
+) -> tuple[float, float, float, float]:
+    """Trim huge outer client titleblock frames by tightening window to architectural wall/core layers."""
+    x1, y1, x2, y2 = window
+    w, h = x2 - x1, y2 - y1
+    wall_kw = ("wall", "墙", "建筑", "stru", "柱", "门", "窗", "d-wall", "a-wall", "pub_walls")
+    wall_boxes: list[tuple[float, float, float, float]] = []
+    for e in ents:
+        if e["t"] not in ("LINE", "LWPOLYLINE"):
+            continue
+        ex1, ey1, ex2, ey2 = e["bbox"]
+        ecx, ecy = 0.5 * (ex1 + ex2), 0.5 * (ey1 + ey2)
+        if not (x1 <= ecx <= x2 and y1 <= ecy <= y2):
+            continue
+        if (ex2 - ex1) > min(18000.0, w * 0.85) or (ey2 - ey1) > min(18000.0, h * 0.85):
+            continue
+        lay_l = e["lay"].lower()
+        if any(k in lay_l for k in wall_kw):
+            wall_boxes.append((ex1, ey1, ex2, ey2))
+    if len(wall_boxes) >= 12:
+        nx1 = min(b[0] for b in wall_boxes) - margin
+        ny1 = min(b[1] for b in wall_boxes) - margin
+        nx2 = max(b[2] for b in wall_boxes) + margin
+        ny2 = max(b[3] for b in wall_boxes) + margin
+        if (nx2 - nx1) >= 2000.0 and (ny2 - ny1) >= 2000.0:
+            print(f"   [--crop-walls] Cropped outer frame {w:.0f}x{h:.0f}mm -> walls {nx2-nx1:.0f}x{ny2-ny1:.0f}mm ({len(wall_boxes)} wall entities)")
+            return (max(x1, nx1), max(y1, ny1), min(x2, nx2), min(y2, ny2))
+    return window
+
+
 def _extract_window(
     ents: list[dict],
     window: tuple[float, float, float, float],
     name: str,
     out_dir: Path,
+    crop_walls: bool = False,
+    exclude_layers: list[str] | None = None,
+    keep_orig_icons: bool = False,
 ) -> None:
+    if crop_walls:
+        window = _crop_window_to_walls(ents, window)
     x1, y1, x2, y2 = window
     cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
     w, h = x2 - x1, y2 - y1
+    excl_pats = [p.strip().lower() for p in (exclude_layers or []) if p.strip()]
+
+    def _is_excluded(lay: str) -> bool:
+        if not excl_pats:
+            return False
+        ll = lay.lower()
+        return any(pat in ll for pat in excl_pats)
 
     def _in_win(e: dict) -> bool:
         ex1, ey1, ex2, ey2 = e["bbox"]
-        # Entity center inside window and not wildly larger than window
         ecx, ecy = 0.5 * (ex1 + ex2), 0.5 * (ey1 + ey2)
         return (x1 <= ecx <= x2 and y1 <= ecy <= y2 and (ex2 - ex1) <= w * 1.25 and (ey2 - ey1) <= h * 1.25)
 
-    sub = [e for e in ents if _in_win(e)]
+    sub_all = [e for e in ents if _in_win(e)]
+    sub = [e for e in sub_all if not _is_excluded(e["lay"])]
+    if excl_pats:
+        print(f"   [--exclude-layers] Stripped {len(sub_all) - len(sub)} entities matching {excl_pats}")
     print(f"Window [{x1:.0f},{y1:.0f}]..[{x2:.0f},{y2:.0f}] -> {len(sub)} entities, size={w:.0f}x{h:.0f}mm, center=({cx:.1f},{cy:.1f})")
 
     def _write_base_lsp(dst: Path, col_solid: int, col_dashed: int, lw_code: int) -> None:
@@ -419,14 +511,16 @@ def _extract_window(
 
     grey_lsp = out_dir / f"{name}_grey.lsp"
     color_lsp = out_dir / f"{name}_color.lsp"
-    _write_base_lsp(grey_lsp, col_solid=8, col_dashed=252, lw_code=5)    # 0.05mm ultra-thin grey base!
-    _write_base_lsp(color_lsp, col_solid=251, col_dashed=40, lw_code=9)   # 0.09mm P008 color base!
+    _write_base_lsp(grey_lsp, col_solid=8, col_dashed=252, lw_code=5)     # 0.05mm ultra-thin grey base!
+    _write_base_lsp(color_lsp, col_solid=8, col_dashed=252, lw_code=9)    # v3.2 #04: crisp grey 0.09mm P008 base (NEVER bright yellow ACI 40!)
 
-    # Normalized relative segments + room labels + exact vector device/light candidates (no blind eyeballing!)
+    # Normalized relative segments + room labels + exact vector device/light/other candidates (no silent drops!)
     rel_segs: list[list[float]] = []
     texts: list[dict] = []
     inserts: list[dict] = []
     circle_lights: list[dict] = []
+    other_objects: list[dict] = []
+    orig_icon_boxes: list[dict] = []
     for e in sub:
         if e["t"] == "LINE":
             (ax, ay), (bx, by) = e["pts"]
@@ -436,15 +530,39 @@ def _extract_window(
             pairs = list(zip(pts, pts[1:])) + ([(pts[-1], pts[0])] if e.get("closed") else [])
             for (ax, ay), (bx, by) in pairs:
                 rel_segs.append([round(ax - cx, 1), round(ay - cy, 1), round(bx - cx, 1), round(by - cy, 1)])
-        elif e["t"] in ("TEXT", "MTEXT"):
+    for e in sub_all:
+        if e["t"] in ("TEXT", "MTEXT"):
             tx, ty = e["c"]
             texts.append({"text": e["txt"], "rx": round(tx - cx, 1), "ry": round(ty - cy, 1), "layer": e["lay"]})
         elif e["t"] == "INSERT":
             ix, iy = e["c"]
-            inserts.append({"block": e["bn"], "rx": round(ix - cx, 1), "ry": round(iy - cy, 1), "rot": round(e["rot"], 3), "layer": e["lay"]})
+            bx1, by1, bx2, by2 = e["bbox"]
+            hw, hh = round(0.5 * (bx2 - bx1), 1), round(0.5 * (by2 - by1), 1)
+            rec = {
+                "block": e["bn"], "rx": round(ix - cx, 1), "ry": round(iy - cy, 1),
+                "rot": round(e["rot"], 3), "layer": e["lay"], "half_size": [hw, hh],
+            }
+            inserts.append(rec)
+            if keep_orig_icons and 25.0 <= max(hw, hh) <= 900.0:
+                orig_icon_boxes.append({"kind": "INSERT", "name": e["bn"], "pt": [rec["rx"], rec["ry"]], "box": [hw, hh, hw, hh], "layer": e["lay"]})
         elif e["t"] == "CIRCLE" and 20.0 <= e["r"] <= 180.0:
             ix, iy = e["c"]
             circle_lights.append({"rx": round(ix - cx, 1), "ry": round(iy - cy, 1), "r": round(e["r"], 1), "layer": e["lay"]})
+            if keep_orig_icons:
+                rr = round(e["r"], 1)
+                orig_icon_boxes.append({"kind": "CIRCLE", "name": "CIRCLE", "pt": [round(ix - cx, 1), round(iy - cy, 1)], "box": [rr, rr, rr, rr], "layer": e["lay"]})
+        elif e["t"] == "OTHER":
+            ox_, oy_ = e["c"]
+            bx1, by1, bx2, by2 = e["bbox"]
+            hw, hh = round(0.5 * (bx2 - bx1), 1), round(0.5 * (by2 - by1), 1)
+            other_objects.append({
+                "type": e["otype"], "layer": e["lay"],
+                "rx": round(ox_ - cx, 1), "ry": round(oy_ - cy, 1),
+                "bbox_rel": [round(bx1 - cx, 1), round(by1 - cy, 1), round(bx2 - cx, 1), round(by2 - cy, 1)],
+                "half_size": [hw, hh],
+            })
+            if keep_orig_icons and 25.0 <= max(hw, hh) <= 900.0:
+                orig_icon_boxes.append({"kind": e["otype"], "name": e["otype"], "pt": [round(ox_ - cx, 1), round(oy_ - cy, 1)], "box": [hw, hh, hw, hh], "layer": e["lay"]})
 
     # Recommend optimal PLAN_S so the floorplan fits comfortably inside SCX_FRAME_A3 safe canvas (14800 x 14600 mm centered at 14900, 9650)
     rec_scale = round(min(14800.0 / max(1.0, w), 14600.0 / max(1.0, h), 1.15), 3)
@@ -462,6 +580,8 @@ def _extract_window(
         "texts": texts,
         "inserts": inserts,
         "circle_lights": circle_lights,
+        "other_objects": other_objects,
+        "orig_icon_boxes": orig_icon_boxes,
         "segments": rel_segs,
     }
     meta_path = out_dir / f"{name}_meta.json"
@@ -474,6 +594,8 @@ def _extract_window(
         "texts": texts,
         "inserts": inserts,
         "circle_lights": circle_lights,
+        "other_objects": other_objects,
+        "orig_icon_boxes": orig_icon_boxes,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # Render high-resolution coordinate-grid PNG so ANY AI agent can accurately read (rx, ry) mm coordinates!
@@ -525,6 +647,12 @@ def _extract_window(
             rr = max(2.0, e["r"] * sc)
             dr.ellipse([pcx - rr, pcy - rr, pcx + rr, pcy + rr], outline=(200, 100, 20), width=2)
 
+    for obj in other_objects[:120]:
+        px, py = tp(obj["rx"], obj["ry"])
+        dr.polygon([(px, py - 8), (px + 8, py), (px, py + 8), (px - 8, py)], outline=(150, 30, 200), width=2)
+        if obj["type"] in ("IMAGE", "OLE2FRAME"):
+            dr.text((px + 10, py - 8), obj["type"], fill=(150, 30, 200), font=f_txt)
+
     # Draw extracted labels (room names & hints)
     for item in texts[:120]:
         if len(item["text"]) <= 12:
@@ -550,6 +678,9 @@ def main() -> None:
     ap.add_argument("--cluster", type=int, default=None, help="Cluster ID from clusters.json to extract")
     ap.add_argument("--window", type=str, default=None, help="Manual world bbox xmin,ymin,xmax,ymax")
     ap.add_argument("--name", type=str, default="plan", help="Base name (e.g. 'plan' or 'ceil')")
+    ap.add_argument("--crop-walls", action="store_true", help="Auto-crop outer titleblock frame to architectural wall bbox")
+    ap.add_argument("--exclude-layers", type=str, default="", help="Comma-separated layer substrings to strip from grey base")
+    ap.add_argument("--keep-orig-icons", action="store_true", help="Export measured bounding boxes of original icons for --keep-orig-icons wiring")
     ap.add_argument("--out-dir", type=Path, required=True, help="Output directory")
     args = ap.parse_args()
 
@@ -586,7 +717,13 @@ def main() -> None:
             win = tuple(match[0]["bbox"])
         else:
             raise SystemExit("Specify --cluster <id> or --window xmin,ymin,xmax,ymax")
-        _extract_window(ents, win, args.name, args.out_dir)
+        excl = [s for s in args.exclude_layers.split(",") if s.strip()] if args.exclude_layers else []
+        _extract_window(
+            ents, win, args.name, args.out_dir,
+            crop_walls=args.crop_walls,
+            exclude_layers=excl,
+            keep_orig_icons=args.keep_orig_icons,
+        )
 
 
 if __name__ == "__main__":

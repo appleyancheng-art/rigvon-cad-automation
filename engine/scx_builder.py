@@ -346,15 +346,33 @@ def find_endpoint_gaps(
 
 
 def find_ortho_crossings(named_paths: list[tuple[str, list[tuple[float, float]]]], tol: float = 5.0) -> list[tuple[str, str, float, float]]:
-    """Detect all interior orthogonal crossings between any two wire polylines (QA gate against wire clutter!)."""
+    """Detect all interior orthogonal crossings AND single-polyline 180-deg collinear self-overlaps."""
     segs: list[tuple[str, float, float, float, float]] = []
+    hits: list[tuple[str, str, float, float]] = []
+
     for name, pts in named_paths:
+        # Check raw vertices BEFORE simplify_ortho_polyline collapses a 180-deg backtrack!
+        raw_clean: list[tuple[float, float]] = []
+        for p in pts:
+            if not raw_clean or math.hypot(p[0] - raw_clean[-1][0], p[1] - raw_clean[-1][1]) > 0.5:
+                raw_clean.append(p)
+        for k in range(len(raw_clean) - 2):
+            x0, y0 = raw_clean[k]
+            x1, y1 = raw_clean[k + 1]
+            x2, y2 = raw_clean[k + 2]
+            dx1, dy1 = x1 - x0, y1 - y0
+            dx2, dy2 = x2 - x1, y2 - y1
+            l1, l2 = math.hypot(dx1, dy1), math.hypot(dx2, dy2)
+            if l1 > tol and l2 > tol:
+                dot = (dx1 * dx2 + dy1 * dy2) / (l1 * l2)
+                if dot < -0.995:  # Exact 180-degree collinear backtrack overlap!
+                    hits.append((name, f"{name}[SELF_180]", x1, y1))
+
         clean = simplify_ortho_polyline(pts)
         for (x1, y1), (x2, y2) in zip(clean, clean[1:]):
             if math.hypot(x2 - x1, y2 - y1) > tol:
                 segs.append((name, x1, y1, x2, y2))
 
-    hits: list[tuple[str, str, float, float]] = []
     n = len(segs)
     for i in range(n):
         n1, ax1, ay1, ax2, ay2 = segs[i]
@@ -375,17 +393,46 @@ def find_ortho_crossings(named_paths: list[tuple[str, list[tuple[float, float]]]
                 y_min, y_max = min(ay1, ay2), max(ay1, ay2)
                 if x_min + tol < ax1 < x_max - tol and y_min + tol < by1 < y_max - tol:
                     hits.append((n1, n2, ax1, by1))
-            elif h1 and h2 and abs(ay1 - by1) < tol and n1 != n2:
+            elif h1 and h2 and abs(ay1 - by1) < tol:
                 ov = min(max(ax1, ax2), max(bx1, bx2)) - max(min(ax1, ax2), min(bx1, bx2))
                 if ov > tol * 2:
                     cx = 0.5 * (max(min(ax1, ax2), min(bx1, bx2)) + min(max(ax1, ax2), max(bx1, bx2)))
-                    hits.append((n1, n2, cx, ay1))
-            elif v1 and v2 and abs(ax1 - bx1) < tol and n1 != n2:
+                    tag2 = f"{n2}[SELF_OV]" if n1 == n2 else n2
+                    hits.append((n1, tag2, cx, ay1))
+            elif v1 and v2 and abs(ax1 - bx1) < tol:
                 ov = min(max(ay1, ay2), max(by1, by2)) - max(min(ay1, ay2), min(by1, by2))
                 if ov > tol * 2:
                     cy = 0.5 * (max(min(ay1, ay2), min(by1, by2)) + min(max(ay1, ay2), max(by1, by2)))
-                    hits.append((n1, n2, ax1, cy))
+                    tag2 = f"{n2}[SELF_OV]" if n1 == n2 else n2
+                    hits.append((n1, tag2, ax1, cy))
     return hits
+
+
+def find_terminal_doglegs(
+    named_paths: list[tuple[str, list[tuple[float, float]]]],
+    max_dogleg: float = 85.0,
+    min_dogleg: float = 2.0,
+) -> list[tuple[str, float, float, float]]:
+    """Detect ugly short stair-step S-jogs (3mm..85mm doglegs) along orthogonal routes."""
+    doglegs: list[tuple[str, float, float, float]] = []
+    for name, pts in named_paths:
+        clean = simplify_ortho_polyline(pts)
+        if len(clean) < 4:
+            continue
+        for k in range(len(clean) - 3):
+            p0, p1, p2, p3 = clean[k], clean[k + 1], clean[k + 2], clean[k + 3]
+            dx1, dy1 = p1[0] - p0[0], p1[1] - p0[1]
+            dx2, dy2 = p2[0] - p1[0], p2[1] - p1[1]
+            dx3, dy3 = p3[0] - p2[0], p3[1] - p2[1]
+            l2 = math.hypot(dx2, dy2)
+            if not (min_dogleg <= l2 < max_dogleg):
+                continue
+            # S-jog: segment 1 and segment 3 move in the SAME axis & direction with a short perpendicular step in between
+            h_s = abs(dy1) < 1.0 and abs(dx2) < 1.0 and abs(dy3) < 1.0 and (dx1 * dx3 > 0)
+            v_s = abs(dx1) < 1.0 and abs(dy2) < 1.0 and abs(dx3) < 1.0 and (dy1 * dy3 > 0)
+            if h_s or v_s:
+                doglegs.append((name, l2, p1[0], p1[1]))
+    return doglegs
 
 
 class ScxDrawingBuilder:

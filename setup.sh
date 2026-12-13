@@ -94,10 +94,18 @@ PY
   echo "   [OK] Detected AutoCAD Bundle ID: $AUTOCAD_BUNDLE"
 
   if [[ -f "$REPO_DIR/engine/scx_project_runner.py" && -f "$REPO_DIR/engine/scx_auto_router.py" && -f "$REPO_DIR/examples/project_spec.example.json" ]]; then
-    echo "   Running offline 5-gate QA + Auto-Router smoke test on examples/project_spec.example.json ..."
+    echo "   Running offline v3.2 5-gate QA + Zero-Dogleg + P007/P009 smoke test on examples/project_spec.example.json ..."
     uv run --python ">=3.11" --with "mcp>=1.2,<2" --with pyproj --with pymupdf --with pillow python3 \
       "$REPO_DIR/engine/scx_project_runner.py" --spec "$REPO_DIR/examples/project_spec.example.json" --preview-only >/dev/null
-    echo "   [OK] Offline 5-gate QA + Auto-Router smoke test PASSED (0 cross / 0 overlap / 0 gap / 0 missing / 0 layout)"
+    uv run --python ">=3.11" --with "mcp>=1.2,<2" --with pyproj --with pymupdf --with pillow python3 - "$REPO_DIR" <<'PY'
+import sys
+from pathlib import Path
+repo = Path(sys.argv[1])
+sys.path.insert(0, str(repo / "engine"))
+from scx_builder import find_ortho_crossings
+assert find_ortho_crossings([("S", [(0,0),(500,0),(500,20),(500,0),(100,0)])]), "Self-180 check failed"
+print("   [OK] Offline v3.2 QA & regression smoke test PASSED (0 cross / 0 self-180 / 0 overlap / 0 gap / 0 missing / 0 layout / 0 doglegs)")
+PY
   fi
 
   if [[ -f "$HOME/.codex/config.toml" ]] && grep -q "mcp_servers.autocad" "$HOME/.codex/config.toml"; then
@@ -149,29 +157,51 @@ ms, me = ";; === RIGVON SCX CUSTOM LINETYPES START ===", ";; === RIGVON SCX CUST
 if ms in txt and me in txt:
     txt = txt.split(ms)[0].rstrip() + "\n" + txt.split(me)[1]
 block = "\n" + ms + "\n" + lin_src.read_text(encoding="utf-8").strip() + "\n" + me + "\n"
-safe = [";; Rigvon IntelliCasa (SCX Standard v3.1) Custom Cable Linetypes" if (ln.startswith(";;") and "Rigvon" in ln) else ln for ln in (txt.rstrip() + "\n" + block).splitlines()]
+safe = [";; Rigvon IntelliCasa (SCX Standard v3.2) Custom Cable Linetypes" if (ln.startswith(";;") and "Rigvon" in ln) else ln for ln in (txt.rstrip() + "\n" + block).splitlines()]
 acad_lin.write_bytes(("\r\n".join(safe) + "\r\n").encode("gb18030", errors="replace"))
 print(f"   [OK] Synced 8 custom linetypes -> {acad_lin} (backup: {bak.name})")
 PY
 
-echo "=== 3. Auto-configuring Codex MCP (~/.codex/config.toml) if missing ==="
+echo "=== 3. Auto-configuring / updating Codex MCP (~/.codex/config.toml) ==="
 python3 - "$REPO_DIR" "$UV_BIN" "$AUTOCAD_BUNDLE" <<'PY'
-import sys, shutil
+import re, sys, shutil
 from pathlib import Path
 repo, uv_bin, bundle = sys.argv[1], sys.argv[2], sys.argv[3]
 cfg = Path.home() / ".codex" / "config.toml"
 cfg.parent.mkdir(parents=True, exist_ok=True)
 existing = cfg.read_text(encoding="utf-8") if cfg.exists() else ""
+want_cmd = f'command = "{uv_bin}"'
+want_args = f'args = ["run", "--python", ">=3.11", "--script", "{repo}/autocad-mac-mcp/server.py"]'
+
 if "[mcp_servers.autocad]" in existing:
-    print(f"   [OK] ~/.codex/config.toml already has [mcp_servers.autocad] (kept untouched)")
+    if want_cmd in existing and want_args in existing:
+        print("   [OK] ~/.codex/config.toml [mcp_servers.autocad] already up-to-date")
+    else:
+        shutil.copy2(cfg, cfg.with_suffix(".toml.rigvon_bak"))
+        # Update ONLY command & args inside [mcp_servers.autocad] section (#13)
+        lines = existing.splitlines()
+        out, in_sec = [], False
+        for ln in lines:
+            st = ln.strip()
+            if st.startswith("[") and st.endswith("]"):
+                in_sec = (st == "[mcp_servers.autocad]")
+            if in_sec and st.startswith("command ="):
+                out.append(want_cmd)
+                continue
+            if in_sec and st.startswith("args ="):
+                out.append(want_args)
+                continue
+            out.append(ln)
+        cfg.write_text("\n".join(out) + "\n", encoding="utf-8")
+        print(f"   [OK] Updated existing [mcp_servers.autocad] path & --python >=3.11 -> {cfg} (backup: config.toml.rigvon_bak)")
 else:
     if cfg.exists():
         shutil.copy2(cfg, cfg.with_suffix(".toml.rigvon_bak"))
     snippet = (
         "\n# Added by rigvon-cad-automation setup.sh\n"
         "[mcp_servers.autocad]\n"
-        f'command = "{uv_bin}"\n'
-        f'args = ["run", "--python", ">=3.11", "--script", "{repo}/autocad-mac-mcp/server.py"]\n'
+        f"{want_cmd}\n"
+        f"{want_args}\n"
         "\n[mcp_servers.autocad.env]\n"
         f'ACMCP_BUNDLE_ID = "{bundle}"\n'
     )

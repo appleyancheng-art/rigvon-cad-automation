@@ -1,5 +1,5 @@
 {
-  "_comment": "Rigvon 沈晨笑标准版 v3.1 — 通用项目配置模板（匿名示范数据；新项目复制此文件并填入 extract_orig_dwg.py 读取的真实坐标，routes 留空由 v3.1 scx_auto_router.py 自动求解 0 交叉布线）",
+  "_comment": "Rigvon 沈晨笑标准版 v3.2 — 通用项目配置模板（匿名示范数据；routes 留空由 v3.2 scx_auto_router.py 自动求解零交叉零波折布线，bases.orig_center 缺省时自动从 meta_json 回退读取）",
   "project": {
     "slug": "demo_apartment",
     "name": "示例城市 · 示范住宅 1-101",
@@ -11,7 +11,9 @@
     "auto_fit": true,
     "plan_scale": "auto",
     "plan_cx": "auto",
-    "plan_cy": "auto"
+    "plan_cy": "auto",
+    "wood_loops": true,
+    "keep_orig_icons": false
   },
   "outputs": {
     "dir": "../outputs/demo_apartment"
@@ -19,14 +21,12 @@
   "bases": {
     "plan": {
       "grey_lsp": "./extracted/plan_grey.lsp",
-      "meta_json": "./extracted/plan_meta.json",
-      "orig_center": [0.0, 0.0]
+      "meta_json": "./extracted/plan_meta.json"
     },
     "ceil": {
       "grey_lsp": "./extracted/ceil_grey.lsp",
       "color_lsp": "./extracted/ceil_color.lsp",
-      "meta_json": "./extracted/ceil_meta.json",
-      "orig_center": [0.0, 0.0]
+      "meta_json": "./extracted/ceil_meta.json"
     }
   },
   "cabinet": {
@@ -88,15 +88,28 @@
     {"pt": [-200.0, 1800.0], "rot": 0.0}
   ],
   "chandeliers": [
-    [600.0, -1800.0]
+    {"pt": [600.0, -1800.0], "hatch": "K2"}
   ],
   "leds_ceiling": [
     {"kind": "RECT", "p1": [-4000.0, 1000.0], "p2": [-2000.0, 3200.0], "start_pt": [-2000.0, 1000.0]},
     {"kind": "RECT", "p1": [-400.0, 600.0], "p2": [2200.0, 3200.0], "start_pt": [600.0, 600.0]}
   ],
   "leds_wood": [
-    {"p1": [-4200.0, 1200.0], "p2": [-4200.0, 3000.0]}
+    {"p1": [-4200.0, 1200.0], "p2": [-4200.0, 3000.0], "hatch": "K1"}
   ],
-  "_routes_comment": "v3.1 默认留空即可由 engine/scx_auto_router.py 自动生成零交叉、零压设备、100%覆盖的正交走线；仅在客户指定特殊走线路径时按需覆写 p003_cat6 / p003_dali / p003_knx_segments / p004_bvr4 / p004_feeders / p005_chains / p006_loops。",
+  "network": {
+    "include_smart_box": true,
+    "aps": [
+      {"id": "ap_liv", "pt": [800.0, 2000.0], "label": "吸顶AP(客厅)"},
+      {"id": "ap_mbed", "pt": [-3400.0, 2400.0], "label": "吸顶AP(主卧)"}
+    ],
+    "poe_cameras": [
+      {"id": "poe_ent", "pt": [4400.0, 2800.0], "label": "室外PoE监控"}
+    ],
+    "wireless_cameras": [
+      {"id": "wcam_hall", "pt": [-2600.0, -1200.0], "label": "室内无线监控"}
+    ]
+  },
+  "_routes_comment": "v3.2 默认留空即可由 engine/scx_auto_router.py 自动生成零交叉、零波折、零自重叠、100%覆盖的正交走线（含 P003/P004/P005/P006/P007/P009）；仅在客户指定特殊路径时按需覆写。",
   "routes": {}
 }

@@ -129,45 +129,56 @@ local_version_tag() {
 check_and_update() {
   echo "=== Rigvon CAD Pre-Flight Cloud Version Check (--check-update) ==="
   if ! git -C "$REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    echo "   [WARN] $REPO_DIR 不是 Git 仓库，跳过云端版本校验。"
+    echo "   [WARN] ${REPO_DIR} 不是 Git 仓库，跳过云端版本校验。"
     return 0
   fi
-  local branch local_sha local_ver remote_url
+  local branch local_full local_sha local_ver remote_url
   branch="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
+  local_full="$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
   local_sha="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   local_ver="$(local_version_tag)"
   remote_url="$(git -C "$REPO_DIR" remote get-url origin 2>/dev/null || true)"
-  echo "   Local : $local_ver ($branch @ $local_sha)"
+  echo "   Local : ${local_ver} (${branch} @ ${local_sha})"
   if [[ -z "$remote_url" ]]; then
     echo "   [WARN] 未配置 origin 远端，沿用本地版本继续执行。"
     return 0
   fi
-  echo "   Remote: $remote_url"
+  echo "   Remote: ${remote_url}"
+  local remote_full
+  remote_full="$(GIT_TERMINAL_PROMPT=0 git -C "$REPO_DIR" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=8 ls-remote origin "refs/heads/${branch}" 2>/dev/null | awk '{print $1}' | head -n1 || true)"
+  if [[ -z "$remote_full" ]]; then
+    echo "   [WARN] 无法连接云端 GitHub（离线或网络超时），沿用本地版本 ${local_ver} 继续执行。"
+    return 0
+  fi
+  if [[ "$remote_full" == "$local_full" ]]; then
+    echo "   [OK] 本地已是云端最新版本（${local_ver} @ ${local_sha}），直接进入画图流程。"
+    return 0
+  fi
   if ! GIT_TERMINAL_PROMPT=0 git -C "$REPO_DIR" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=8 fetch --quiet origin "$branch" 2>/dev/null; then
-    echo "   [WARN] 无法连接云端 GitHub（离线或网络超时），沿用本地版本 $local_ver 继续执行。"
+    echo "   [WARN] 云端有新提交但 fetch 失败，沿用本地版本 ${local_ver} 继续执行。"
     return 0
   fi
   local behind ahead dirty
-  behind="$(git -C "$REPO_DIR" rev-list --count "HEAD..origin/$branch" 2>/dev/null || echo 0)"
-  ahead="$(git -C "$REPO_DIR" rev-list --count "origin/$branch..HEAD" 2>/dev/null || echo 0)"
+  behind="$(git -C "$REPO_DIR" rev-list --count "HEAD..origin/${branch}" 2>/dev/null || echo 0)"
+  ahead="$(git -C "$REPO_DIR" rev-list --count "origin/${branch}..HEAD" 2>/dev/null || echo 0)"
   dirty="$(git -C "$REPO_DIR" status --porcelain 2>/dev/null || true)"
   if [[ "$behind" -eq 0 ]]; then
-    echo "   [OK] 本地已是云端最新版本（$local_ver @ $local_sha），直接进入画图流程。"
+    echo "   [OK] 本地版本不落后于云端（${local_ver} @ ${local_sha}，ahead=${ahead}），直接进入画图流程。"
     return 0
   fi
   local remote_ver
-  remote_ver="$(git -C "$REPO_DIR" show "origin/$branch:CHANGELOG.md" 2>/dev/null | grep -m1 '^## \[' | sed 's/^## //' || echo "origin/$branch")"
+  remote_ver="$(git -C "$REPO_DIR" show "origin/${branch}:CHANGELOG.md" 2>/dev/null | grep -m1 '^## \[' | sed 's/^## //' || echo "origin/${branch}")"
   if [[ -n "$dirty" || "$ahead" -gt 0 ]]; then
-    echo "   [WARN] 云端有新版本 $remote_ver（落后 $behind 个提交），但本机存在未提交修改或本地提交（ahead=$ahead），已跳过自动拉取以防覆盖；请确认后手动更新。"
+    echo "   [WARN] 云端有新版本 ${remote_ver}（落后 ${behind} 个提交），但本机存在未提交修改或本地提交（ahead=${ahead}），已跳过自动拉取以防覆盖；请确认后手动更新。"
     return 0
   fi
-  echo "   [UPDATE] 发现云端新版本 $remote_ver（落后 $behind 个提交），正在原地更新..."
+  echo "   [UPDATE] 发现云端新版本 ${remote_ver}（落后 ${behind} 个提交），正在原地更新..."
   git -C "$REPO_DIR" pull --ff-only origin "$branch"
   sync_all_skills
   local new_sha new_ver
   new_sha="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   new_ver="$(local_version_tag)"
-  echo "   [UPDATED] 已自动更新至最新云端版本：$new_ver @ $new_sha（Skill 已同步本机各客户端；如 MCP 有更新建议重启客户端）。"
+  echo "   [UPDATED] 已自动更新至最新云端版本：${new_ver} @ ${new_sha}（Skill 已同步本机各客户端；如 MCP 有更新建议重启客户端）。"
   echo "   [ACTION] 请在正式画图前重新读取最新 SKILL.md 与 scx_symbol_catalog.png！"
 }
 

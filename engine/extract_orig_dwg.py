@@ -514,22 +514,31 @@ def _extract_window(
     _write_base_lsp(grey_lsp, col_solid=8, col_dashed=252, lw_code=5)     # 0.05mm ultra-thin grey base!
     _write_base_lsp(color_lsp, col_solid=8, col_dashed=252, lw_code=9)    # v3.2 #04: crisp grey 0.09mm P008 base (NEVER bright yellow ACI 40!)
 
-    # Normalized relative segments + room labels + exact vector device/light/other candidates (no silent drops!)
+    # Normalized relative segments + structural wall segments (v3.3 panel wall-flush snap) + exact candidates
     rel_segs: list[list[float]] = []
+    wall_segs: list[list[float]] = []
     texts: list[dict] = []
     inserts: list[dict] = []
     circle_lights: list[dict] = []
     other_objects: list[dict] = []
     orig_icon_boxes: list[dict] = []
     for e in sub:
+        ll = e["lay"].lower()
+        is_wall_lay = any(k in ll for k in ("wall", "墙", "colu", "柱", "平面布置"))
         if e["t"] == "LINE":
             (ax, ay), (bx, by) = e["pts"]
-            rel_segs.append([round(ax - cx, 1), round(ay - cy, 1), round(bx - cx, 1), round(by - cy, 1)])
+            seg = [round(ax - cx, 1), round(ay - cy, 1), round(bx - cx, 1), round(by - cy, 1)]
+            rel_segs.append(seg)
+            if is_wall_lay:
+                wall_segs.append(seg)
         elif e["t"] == "LWPOLYLINE":
             pts = e["pts"]
             pairs = list(zip(pts, pts[1:])) + ([(pts[-1], pts[0])] if e.get("closed") else [])
             for (ax, ay), (bx, by) in pairs:
-                rel_segs.append([round(ax - cx, 1), round(ay - cy, 1), round(bx - cx, 1), round(by - cy, 1)])
+                seg = [round(ax - cx, 1), round(ay - cy, 1), round(bx - cx, 1), round(by - cy, 1)]
+                rel_segs.append(seg)
+                if is_wall_lay:
+                    wall_segs.append(seg)
     for e in sub_all:
         if e["t"] in ("TEXT", "MTEXT"):
             tx, ty = e["c"]
@@ -583,6 +592,7 @@ def _extract_window(
         "other_objects": other_objects,
         "orig_icon_boxes": orig_icon_boxes,
         "segments": rel_segs,
+        "wall_segments": wall_segs,
     }
     meta_path = out_dir / f"{name}_meta.json"
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")

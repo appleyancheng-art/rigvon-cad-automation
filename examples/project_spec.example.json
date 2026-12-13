@@ -1,5 +1,5 @@
 {
-  "_comment": "Rigvon 沈晨笑标准版 v3.2 — 通用项目配置模板（匿名示范数据；routes 留空由 v3.2 scx_auto_router.py 自动求解零交叉零波折布线，bases.orig_center 缺省时自动从 meta_json 回退读取）",
+  "_comment": "Rigvon 沈晨笑标准版 v3.3 — 通用项目配置模板（匿名示范数据；panels 支持 1/2/3/4/6/8 键正方形图块及 wall_x/wall_y+wall_side 或 snap_to_wall 0mm 贴墙吸附；routes 留空由 scx_auto_router.py 自动求解）",
   "project": {
     "slug": "demo_apartment",
     "name": "示例城市 · 示范住宅 1-101",
@@ -65,9 +65,9 @@
     {"text": "玄关", "pt": [3200.0, -400.0]}
   ],
   "panels": [
-    {"id": "p_ent", "keys": 4, "pt": [3200.0, -800.0], "rot": 0.0},
-    {"id": "p_liv", "keys": 8, "pt": [2300.0, 2200.0], "rot": 0.0},
-    {"id": "p_mbed", "keys": 8, "pt": [-2200.0, 1500.0], "rot": 0.0}
+    {"id": "p_ent", "keys": 4, "pt": [3200.0, -800.0], "snap_to_wall": true, "rot": 0.0},
+    {"id": "p_liv", "keys": 8, "pt": [2300.0, 2200.0], "snap_to_wall": true, "rot": 0.0},
+    {"id": "p_mbed", "keys": 6, "pt": [-2200.0, 1500.0], "snap_to_wall": true, "rot": 0.0}
   ],
   "sensors": [
     {"id": "s_ent", "pt": [3900.0, 100.0]}

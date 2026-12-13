@@ -4,6 +4,18 @@
 
 ---
 
+## [v3.3] - 2026-12-13
+
+- **全套 1/2/3/4/6/8 键正方形 KNX 智能面板重绘 + 44 块母版升级**：
+  - `engine/scx_custom_symbols.py` 参照 86 型金属边框智能面板产品风格，统一重绘 6 款 **1:1 完美正方形（`120×120`）** 面板图块：`SCX_KNX_PANEL_1`（1键）、`SCX_KNX_PANEL_2`（2键）、`SCX_KNX_PANEL_3`（3键）、`SCX_KNX_PANEL_4` / `SCX_KNX_PANEL`（4键）、`SCX_KNX_PANEL_6`（6键）、`SCX_KNX_PANEL_8`（8键，告别旧版 160×120 宽长方形），包含外金属框、左右侧青蓝微光灯条、内凹面板框、精准按键分格及居中微指示条；
+  - 全部 44 个图块已永久烘焙入 `templates/rigvon_scx_standard.dwg`，并同步更新 `templates/scx_native_blocks.json` 与 `skill/rigvon-cad-drawing/references/scx_symbol_catalog.png`；
+  - `scx_project_runner.py` 升级 P002 系统图、P003 左侧图例及平面布点，全面原生支持 `1/2/3/4/6/8` 键面板动态匹配与等距防挤排版。
+- **智能面板 0.0 mm 严格紧贴墙面吸附（Wall-Flush Snap）**：
+  - `extract_orig_dwg.py` 在 `<name>_meta.json` 中新增独立 `wall_segments`（仅结构墙/柱图层）；
+  - `scx_project_runner.py` 新增 `_snap_panels_to_walls()`：支持 `wall_x`/`wall_y` + `wall_side` 精确指定或 `snap_to_wall: true` 自动吸附，按实际出图比例将每块壁装面板背面外框 `0.00 mm` 严丝合缝紧贴所在房间的室内墙面或柜面，彻底消除骑墙与浮空偏移。
+- **缺省图标「先询问、后按风格矢量自绘」规范写入 Skill**：
+  - 明确面向 Antigravity / Codex 等高阶模型的扩展协作协议：遇到母版图块库暂未收录的新产品/新模块图标时，先主动询问用户是否需要按沈晨笑标准版矢量风格现场自绘，经确认后按 1:1 原点居中与规范色系编写原生 `BLOCK` 并无缝纳入六门禁流水线。
+
 ## [v3.2] - 2026-12-13
 
 - **全量落地 60 射灯外部实战测试 15 项缺陷与新特性（`#01–#15`）**：

@@ -1,8 +1,12 @@
 import Cocoa
 import ApplicationServices
 
-let targetBundleID = "com.autodesk.AutoCAD2026"
 let agentLabel = "com.rigvon.autocad-viewport-guard"
+
+func isAutoCADBundleID(_ bid: String?) -> Bool {
+    guard let bid = bid else { return false }
+    return bid.hasPrefix("com.autodesk.AutoCAD")
+}
 
 // MARK: - AXUIElement Helpers
 
@@ -66,7 +70,7 @@ struct FixEvent {
 }
 
 func findAutoCADApps() -> [NSRunningApplication] {
-    return NSRunningApplication.runningApplications(withBundleIdentifier: targetBundleID)
+    return NSWorkspace.shared.runningApplications.filter { isAutoCADBundleID($0.bundleIdentifier) }
 }
 
 func fixAutoCADViewports() -> [FixEvent] {
@@ -222,7 +226,7 @@ class ViewportGuardDelegate: NSObject, NSApplicationDelegate {
             } else {
                 btn.title = "CAD"
             }
-            btn.toolTip = "睿光 AutoCAD 2026 视口守护"
+            btn.toolTip = "睿光 AutoCAD 视口守护（修复右侧黑/灰块）"
         }
 
         let menu = NSMenu()
@@ -291,12 +295,12 @@ class ViewportGuardDelegate: NSObject, NSApplicationDelegate {
 
     func refreshStatusUI() {
         let trusted = AXIsProcessTrusted()
-        let running = !findAutoCADApps().isEmpty
         if !trusted {
             statusMenuItem.title = "状态：等待「辅助功能」授权"
             permMenuItem.isHidden = false
-        } else if running {
-            statusMenuItem.title = "状态：守护中（已连接 AutoCAD 2026）"
+        } else if let app = findAutoCADApps().first {
+            let appLabel = app.localizedName ?? "AutoCAD"
+            statusMenuItem.title = "状态：守护中（已连接 \(appLabel)）"
             permMenuItem.isHidden = true
         } else {
             statusMenuItem.title = "状态：待命中（AutoCAD 未运行，0 占用）"
@@ -307,7 +311,7 @@ class ViewportGuardDelegate: NSObject, NSApplicationDelegate {
 
     @objc func onWorkspaceAppEvent(_ note: Notification) {
         if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-           app.bundleIdentifier == targetBundleID {
+           isAutoCADBundleID(app.bundleIdentifier) {
             attachIfReady()
             scheduleFixBurst()
         }

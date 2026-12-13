@@ -119,6 +119,22 @@ def _pt_dist_to_poly(px: float, py: float, pts: list[tuple[float, float]]) -> fl
     return min(_pt_dist_to_seg(px, py, a[0], a[1], b[0], b[1]) for a, b in zip(pts, pts[1:]))
 
 
+def panel_block_name(keys: int | str) -> str:
+    """Map panel key count (1/2/3/4/6/8) to its exact 120x120 square v3.3 block."""
+    k = int(keys)
+    if k <= 1:
+        return "SCX_KNX_PANEL_1"
+    if k == 2:
+        return "SCX_KNX_PANEL_2"
+    if k == 3:
+        return "SCX_KNX_PANEL_3"
+    if k <= 4:
+        return "SCX_KNX_PANEL_4"
+    if k <= 6:
+        return "SCX_KNX_PANEL_6"
+    return "SCX_KNX_PANEL_8"
+
+
 def _parse_chandelier(item) -> tuple[tuple[float, float], str | None]:
     """Accept either [x, y] or {'pt': [x, y], 'hatch': 'K4'} (#07)."""
     if isinstance(item, dict):
@@ -210,9 +226,60 @@ class ScxProjectContext:
         self.box_power = self._maybe_orig_box(self.power_box, hubs["power_box"].get("box"), compute_block_plan_box("SCX_POWER_BOX", 0.95, self.plan_s, rot=self.power_rot, meta=self.meta))
         self.box_weak = self._maybe_orig_box(self.weak_box, hubs.get("weak_box", {}).get("box") if hubs.get("weak_box") else None, compute_block_plan_box("SCX_WEAK_BOX", 0.88, self.plan_s, rot=self.weak_rot, meta=self.meta))
         self.box_hatch = compute_block_plan_box("SCX_AC_HATCH", 0.95, self.plan_s, rot=0.0, meta=self.meta)
-        self.box_panel4 = compute_block_plan_box("SCX_KNX_PANEL", 2.05, self.plan_s, rot=0.0, meta=self.meta)
+        self.box_panel_sq = compute_block_plan_box("SCX_KNX_PANEL_4", 2.0, self.plan_s, rot=0.0, meta=self.meta)
+        self.box_panel4 = self.box_panel_sq
         self.box_sensor = compute_block_plan_box("SCX_PRESENCE_SENSOR", 0.95, self.plan_s, rot=0.0, meta=self.meta)
         self.box_net_node = (180.0, 180.0, 180.0, 180.0)
+
+        # v3.3: Snap wall-mounted KNX panels flush (0.00mm gap, zero wall straddling) against wall surfaces!
+        self._snap_panels_to_walls()
+
+    def _snap_panels_to_walls(self) -> None:
+        """Snap KNX panels so their back edge sits 0.00mm flush against structural wall/cabinet faces."""
+        if self.keep_orig_icons:
+            return
+        # Exact outer bezel half-size in plan-relative mm (120x120 square at sx=2.0 -> half=60*2.0/plan_s)
+        half_sz = (60.0 * 2.0) / self.plan_s
+        wall_segs = self.load_wall_segments("plan")
+        snapped = 0
+        for p in self.raw.get("panels", []):
+            px, py = float(p["pt"][0]), float(p["pt"][1])
+            wside = str(p.get("wall_side", "")).upper().strip()
+            if "wall_x" in p and wside in ("W", "E"):
+                wx = float(p["wall_x"])
+                p["pt"] = [round(wx + half_sz if wside == "W" else wx - half_sz, 1), round(py, 1)]
+                snapped += 1
+            elif "wall_y" in p and wside in ("S", "N"):
+                wy = float(p["wall_y"])
+                p["pt"] = [round(px, 1), round(wy + half_sz if wside == "S" else wy - half_sz, 1)]
+                snapped += 1
+            elif p.get("snap_to_wall") and wall_segs:
+                # Auto-detect nearest structural wall segment within 480mm
+                best = None
+                for ax, ay, bx, by in wall_segs:
+                    if abs(ax - bx) < 3.0 and abs(by - ay) >= 250.0:
+                        ylo, yhi = min(ay, by), max(ay, by)
+                        if ylo - 120.0 <= py <= yhi + 120.0:
+                            d = abs(ax - px)
+                            if d <= 480.0 and (best is None or d < best[0]):
+                                side = wside if wside in ("W", "E") else ("W" if px >= ax else "E")
+                                best = (d, "V", ax, side)
+                    elif abs(ay - by) < 3.0 and abs(bx - ax) >= 250.0:
+                        xlo, xhi = min(ax, bx), max(ax, bx)
+                        if xlo - 120.0 <= px <= xhi + 120.0:
+                            d = abs(ay - py)
+                            if d <= 480.0 and (best is None or d < best[0]):
+                                side = wside if wside in ("S", "N") else ("S" if py >= ay else "N")
+                                best = (d, "H", ay, side)
+                if best is not None:
+                    _, orient, coord, side = best
+                    if orient == "V":
+                        p["pt"] = [round(coord + half_sz if side == "W" else coord - half_sz, 1), round(py, 1)]
+                    else:
+                        p["pt"] = [round(px, 1), round(coord + half_sz if side == "S" else coord - half_sz, 1)]
+                    snapped += 1
+        if snapped:
+            print(f"   [Wall-Snap v3.3] Snapped {snapped}/{len(self.raw.get('panels', []))} KNX panels 0.0mm flush to walls (half={half_sz:.1f}mm)")
 
     def _load_orig_icon_boxes(self) -> list[dict]:
         out: list[dict] = []
@@ -341,10 +408,20 @@ class ScxProjectContext:
         return s, cx, cy
 
     def panel_box(self, panel: dict) -> tuple[float, float, float, float]:
-        blk = "SCX_KNX_PANEL" if int(panel.get("keys", 8)) <= 4 else "SCX_KNX_PANEL_8"
-        sc = 2.05 if blk == "SCX_KNX_PANEL" else 1.85
-        dflt = compute_block_plan_box(blk, sc, self.plan_s, rot=float(panel.get("rot", 0.0)), meta=self.meta)
+        blk = panel_block_name(panel.get("keys", 8))
+        dflt = compute_block_plan_box(blk, 2.0, self.plan_s, rot=float(panel.get("rot", 0.0)), meta=self.meta)
         return self._maybe_orig_box(tuple(map(float, panel["pt"])), panel.get("box"), dflt)
+
+    def load_wall_segments(self, key: str) -> list[tuple[float, float, float, float]]:
+        binfo = self.raw.get("bases", {}).get(key, {})
+        mpath = binfo.get("meta_json")
+        if mpath:
+            mp = self._res_path(mpath)
+            if mp.exists():
+                data = json.loads(mp.read_text(encoding="utf-8"))
+                ws = data.get("wall_segments") or data.get("segments") or []
+                return [tuple(map(float, s)) for s in ws]
+        return []
 
     def curtain_box(self, cur: dict) -> tuple[float, float, float, float]:
         blk = "SCX_OPEN_CURTAIN_MOTOR" if cur.get("kind", "open") == "open" else "SCX_ROLLER_MOTOR"
@@ -1119,22 +1196,31 @@ def draw_p002_standard(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext) 
     b.add_mtext("SCX-图例与文字", ox + 15900.0, 7950.0, "KNX 智能面板 / 人体存在传感器 / 智能窗帘电机", height=180.0, attach=1, color=3, bold=True)
 
     knx_top_items: list[tuple[str, float, str, float]] = []
-    if n_p4 > 0:
-        knx_top_items.append(("SCX_KNX_PANEL", 4.6, f"4键面板×{n_p4}", 5874.0))
-    if n_p6 or n_p8:
-        p_multi_lbl = f"6键×{n_p6} / 8键×{n_p8}" if (n_p6 and n_p8) else (f"6键面板×{n_p6}" if n_p6 else f"8键面板×{n_p8}")
-        knx_top_items.append(("SCX_KNX_PANEL_8", 4.2, p_multi_lbl, 5898.0))
+    panel_counts: dict[int, int] = {}
+    for p in ctx.raw.get("panels", []):
+        kk = int(p.get("keys", 8))
+        norm_k = 1 if kk <= 1 else (2 if kk == 2 else (3 if kk == 3 else (4 if kk <= 4 else (6 if kk <= 6 else 8))))
+        panel_counts[norm_k] = panel_counts.get(norm_k, 0) + 1
+    p_sc = 4.4 if (len(panel_counts) + (1 if n_sen else 0)) <= 3 else 3.8
+    p_ybot = 6150.0 - 60.0 * p_sc
+    for kk in (1, 2, 3, 4, 6, 8):
+        if panel_counts.get(kk, 0) > 0:
+            knx_top_items.append((panel_block_name(kk), p_sc, f"{kk}键面板×{panel_counts[kk]}", p_ybot))
     if n_sen > 0:
         knx_top_items.append(("SCX_PRESENCE_SENSOR", 2.2, f"人在传感器×{n_sen}", 5829.0))
     if not knx_top_items:
-        knx_top_items.append(("SCX_KNX_PANEL_8", 4.2, "KNX智能面板", 5898.0))
+        knx_top_items.append(("SCX_KNX_PANEL_8", 4.4, "KNX智能面板", 5886.0))
 
     if len(knx_top_items) == 1:
         top_xs = [19325.0]
     elif len(knx_top_items) == 2:
         top_xs = [17600.0, 21050.0]
-    else:
+    elif len(knx_top_items) == 3:
         top_xs = [16850.0, 19150.0, 21450.0]
+    else:
+        n_ti = len(knx_top_items)
+        span_x = 5400.0
+        top_xs = [16600.0 + i * (span_x / (n_ti - 1)) for i in range(n_ti)]
 
     cur_items: list[tuple[str, str]] = []
     if n_open > 0:
@@ -1295,7 +1381,7 @@ def main() -> None:
 
     ctx = ScxProjectContext(args.spec, keep_orig_icons=args.keep_orig_icons)
     mode_tag = " [KEEP-ORIG-ICONS]" if ctx.keep_orig_icons else ""
-    print(f"=== Rigvon SCX v3.2 Runner{mode_tag}: {ctx.project_name} ({len(ctx.sheets)} sheets, auto_fit scale={ctx.plan_s}, center=({ctx.plan_cx},{ctx.plan_cy})) ===")
+    print(f"=== Rigvon SCX v3.3 Runner{mode_tag}: {ctx.project_name} ({len(ctx.sheets)} sheets, auto_fit scale={ctx.plan_s}, center=({ctx.plan_cx},{ctx.plan_cy})) ===")
     t0 = time.time()
     routes = compute_all_routes(ctx)
     print(f"   Computed all routes in {time.time() - t0:.2f}s")
@@ -1336,7 +1422,7 @@ def main() -> None:
     sess.work_dwg.unlink(missing_ok=True)
     shutil.copy2(TPL_DWG, sess.work_dwg)
     os.chmod(sess.work_dwg, 0o644)
-    print("1. Opened 39-block master template:", server.autocad_target(str(sess.work_dwg)))
+    print("1. Opened 44-block master template:", server.autocad_target(str(sess.work_dwg)))
 
     stage_lin = STAGES / "rigvon_scx.lin"
     shutil.copy2(LIN_FILE, stage_lin)
@@ -1361,7 +1447,7 @@ def main() -> None:
           (entmod _se))))
     (foreach _lt '("CAT6_LINE" "BVR2X4_LINE" "BV2X1.5_LINE" "RVV2X1.5_LINE" "KNX_LINE" "LED_LINE" "EIB" "RVVSP2X1_5_LONG")
       (command "_.-LINETYPE" "_L" _lt "{lin_s}" ""))
-    (if (not (tblsearch "BLOCK" "SCX_LED_START_DOT")) (load "{str(cblk_lsp).replace(chr(92), '/')}"))
+    (if (not (tblsearch "BLOCK" "SCX_KNX_PANEL_1")) (load "{str(cblk_lsp).replace(chr(92), '/')}"))
     (if (tblsearch "LAYER" "SCX-底图-灰阶") (command "_.-LAYER" "_LW" "0.05" "SCX-底图-灰阶" ""))
     (setvar "LWDEFAULT" 9)
     (setvar "LTSCALE" 10.0)
@@ -1424,28 +1510,38 @@ def main() -> None:
         elif sno == "P003":
             b.draw_sheet_frame(ox, 0.0, ctx.project_name, title, sno, ctx.draw_date, ctx.designer, ctx.reviewer)
             _place_base(ox, "plan", show_rooms=True)
-            leg3 = [{"kind": "block", "block": "SCX_SMART_BOX", "scale": 1.05, "y": 15950.0, "label": "智能机箱（预留网线）"}]
+            leg3_raw: list[dict] = [{"kind": "block", "block": "SCX_SMART_BOX", "scale": 1.05, "label": "智能机箱（预留网线）"}]
             if ctx.weak_box:
-                leg3.append({"kind": "block", "block": "SCX_WEAK_BOX", "scale": 1.65, "y": 14600.0, "label": "弱电箱（引CAT6入机箱）"})
-            leg3.append({"kind": "block", "block": "SCX_AC_HATCH", "scale": 1.65, "y": 13200.0, "label": f"空调检修口（{k_range}）"})
-            if n_p4:
-                leg3.append({"kind": "block", "block": "SCX_KNX_PANEL", "scale": 3.80, "y": 11800.0, "label": f"KNX 4键智能面板（{n_p4}块）"})
-            if n_p6 or n_p8:
-                pm_lbl = f"KNX 6/8键面板（6键{n_p6}/8键{n_p8}）" if (n_p6 and n_p8) else (f"KNX 6键智能面板（{n_p6}块）" if n_p6 else f"KNX 8键智能面板（{n_p8}块）")
-                leg3.append({"kind": "block", "block": "SCX_KNX_PANEL_8", "scale": 3.60, "y": 10400.0, "label": pm_lbl})
+                leg3_raw.append({"kind": "block", "block": "SCX_WEAK_BOX", "scale": 1.65, "label": "弱电箱（引CAT6入机箱）"})
+            leg3_raw.append({"kind": "block", "block": "SCX_AC_HATCH", "scale": 1.65, "label": f"空调检修口（{k_range}）"})
+            p3_panel_counts: dict[int, int] = {}
+            for p in ctx.raw.get("panels", []):
+                kk = int(p.get("keys", 8))
+                nk = 1 if kk <= 1 else (2 if kk == 2 else (3 if kk == 3 else (4 if kk <= 4 else (6 if kk <= 6 else 8))))
+                p3_panel_counts[nk] = p3_panel_counts.get(nk, 0) + 1
+            for kk in (1, 2, 3, 4, 6, 8):
+                if p3_panel_counts.get(kk, 0) > 0:
+                    leg3_raw.append({"kind": "block", "block": panel_block_name(kk), "scale": 3.80, "label": f"KNX {kk}键智能面板（{p3_panel_counts[kk]}块）"})
             if n_open:
-                leg3.append({"kind": "block", "block": "SCX_OPEN_CURTAIN_MOTOR", "scale": 2.00, "y": 9000.0, "label": f"开合帘电机（{n_open}台）"})
+                leg3_raw.append({"kind": "block", "block": "SCX_OPEN_CURTAIN_MOTOR", "scale": 2.00, "label": f"开合帘电机（{n_open}台）"})
             if n_roll:
-                leg3.append({"kind": "block", "block": "SCX_ROLLER_MOTOR", "scale": 2.00, "y": 7650.0, "label": f"卷帘电机（{n_roll}台）"})
+                leg3_raw.append({"kind": "block", "block": "SCX_ROLLER_MOTOR", "scale": 2.00, "label": f"卷帘电机（{n_roll}台）"})
             if ctx.raw.get("sensors"):
-                leg3.append({"kind": "block", "block": "SCX_PRESENCE_SENSOR", "scale": 1.45, "y": 6250.0, "label": f"人在传感器（{len(ctx.raw['sensors'])}只）", "color": 252})
-            leg3.extend([
-                {"kind": "wire", "layer": "SCX-布线-DALI通讯线", "color": 170, "ltype": "RVVSP2X1_5_LONG", "ltscale": 0.20, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 4650.0, "label": "Dali通讯线 RVVP 2*0.75"},
-                {"kind": "wire", "layer": "SCX-布线-KNX通讯线", "color": 100, "ltype": "KNX_LINE", "ltscale": 1.00, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 3450.0, "label": "KNX通讯线 EIB四芯屏蔽"},
+                leg3_raw.append({"kind": "block", "block": "SCX_PRESENCE_SENSOR", "scale": 1.45, "label": f"人在传感器（{len(ctx.raw['sensors'])}只）", "color": 252})
+            leg3_raw.extend([
+                {"kind": "wire", "layer": "SCX-布线-DALI通讯线", "color": 170, "ltype": "RVVSP2X1_5_LONG", "ltscale": 0.20, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "label": "Dali通讯线 RVVP 2*0.75"},
+                {"kind": "wire", "layer": "SCX-布线-KNX通讯线", "color": 100, "ltype": "KNX_LINE", "ltscale": 1.00, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "label": "KNX通讯线 EIB四芯屏蔽"},
             ])
             if ctx.weak_box:
-                leg3.append({"kind": "wire", "layer": "SCX-布线-DALI通讯线", "color": 150, "ltype": "CAT6_LINE", "ltscale": 1.60, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 2250.0, "label": "六类网线 CAT6"})
-            b.draw_left_legend(ox, 0.0, leg3, icon_cx=1450.0, text_x=2200.0, text_h=205.0)
+                leg3_raw.append({"kind": "wire", "layer": "SCX-布线-DALI通讯线", "color": 150, "ltype": "CAT6_LINE", "ltscale": 1.60, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "label": "六类网线 CAT6"})
+            # Dynamically space legend rows from y=16000 down to >=2000 so 1..6 panel types NEVER crowd!
+            n_l3 = len(leg3_raw)
+            l3_step = min(1380.0, (16000.0 - 2000.0) / max(1, n_l3 - 1))
+            leg3 = []
+            for li, item in enumerate(leg3_raw):
+                item["y"] = round(16000.0 - li * l3_step, 1)
+                leg3.append(item)
+            b.draw_left_legend(ox, 0.0, leg3, icon_cx=1450.0, text_x=2200.0, text_h=200.0)
             for wp in routes["p3_cat6"]:
                 b.add_lwpoly("SCX-布线-DALI通讯线", ctx.pts(ox, wp), color=150, ltype="CAT6_LINE", ltscale=1.6, const_width=20.0)
             for _, wp in routes["p3_dali"]:
@@ -1459,8 +1555,7 @@ def main() -> None:
                 for kpt in ctx.ac_hatches.values():
                     b.place_block("SCX_AC_HATCH", *ctx.pt(ox, *kpt), sx=0.95, layer="SCX-设备-智能点位")
                 for p in ctx.raw.get("panels", []):
-                    is_4k = int(p.get("keys", 8)) <= 4
-                    b.place_block("SCX_KNX_PANEL" if is_4k else "SCX_KNX_PANEL_8", *ctx.pt(ox, *p["pt"]), sx=2.05 if is_4k else 1.85, rot=float(p.get("rot", 0.0)), layer="SCX-设备-智能点位")
+                    b.place_block(panel_block_name(p.get("keys", 8)), *ctx.pt(ox, *p["pt"]), sx=2.0, rot=float(p.get("rot", 0.0)), layer="SCX-设备-智能点位")
                 for s in ctx.raw.get("sensors", []):
                     sx_p, sy_p = ctx.pt(ox, *s["pt"])
                     b.place_block("SCX_PRESENCE_SENSOR", sx_p, sy_p, sx=0.95, layer="SCX-设备-智能点位", color=252)

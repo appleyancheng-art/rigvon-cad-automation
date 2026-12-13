@@ -1,12 +1,12 @@
 {
-  "edition": "沈晨笑标准版 (Shen Chenxiao Edition v3.0 — 39-Block All-in-One)",
-  "updated": "2026-12-12",
+  "edition": "沈晨笑标准版 (Shen Chenxiao Edition v3.3 — 44-Block All-in-One)",
+  "updated": "2026-12-13",
   "template_file": "templates/rigvon_scx_standard.dwg",
   "sheet_a3_size": [
     27181.9,
     19221.5
   ],
-  "block_count": 39,
+  "block_count": 44,
   "linetypes": [
     "CAT6_LINE",
     "BVR2X4_LINE",
@@ -33,18 +33,18 @@
     "SCX_KNX_LOGO": {
       "anchor": "center",
       "local_bbox": [
-        -2112.69,
-        -1004.82,
-        2112.69,
-        1004.82
+        1000000000.0,
+        1000000000.0,
+        -1000000000.0,
+        -1000000000.0
       ],
-      "width": 4225.38,
-      "height": 2009.63,
+      "width": -2000000000.0,
+      "height": -2000000000.0,
       "trim_body": [
-        -2112.69,
-        -1004.82,
-        2112.69,
-        1004.82
+        1000000000.0,
+        1000000000.0,
+        -1000000000.0,
+        -1000000000.0
       ],
       "source_block": "KNX图标"
     },
@@ -146,6 +146,126 @@
       ],
       "source_block": "0814JIANXIUK"
     },
+    "SCX_KNX_PANEL_1": {
+      "anchor": "center",
+      "local_bbox": [
+        -60.0,
+        -60.0,
+        60.0,
+        60.0
+      ],
+      "width": 120.0,
+      "height": 120.0,
+      "plan_sx": 2.0,
+      "legend_sx": 3.8,
+      "trim_body": [
+        -60.0,
+        -60.0,
+        60.0,
+        60.0
+      ],
+      "source_block": "custom_scx_v3.3"
+    },
+    "SCX_KNX_PANEL_2": {
+      "anchor": "center",
+      "local_bbox": [
+        -60.0,
+        -60.0,
+        60.0,
+        60.0
+      ],
+      "width": 120.0,
+      "height": 120.0,
+      "plan_sx": 2.0,
+      "legend_sx": 3.8,
+      "trim_body": [
+        -60.0,
+        -60.0,
+        60.0,
+        60.0
+      ],
+      "source_block": "custom_scx_v3.3"
+    },
+    "SCX_KNX_PANEL_3": {
+      "anchor": "center",
+      "local_bbox": [
+        -60.0,
+        -60.0,
+        60.0,
+        60.0
+      ],
+      "width": 120.0,
+      "height": 120.0,
+      "plan_sx": 2.0,
+      "legend_sx": 3.8,
+      "trim_body": [
+        -60.0,
+        -60.0,
+        60.0,
+        60.0
+      ],
+      "source_block": "custom_scx_v3.3"
+    },
+    "SCX_KNX_PANEL_4": {
+      "anchor": "center",
+      "local_bbox": [
+        -60.0,
+        -60.0,
+        60.0,
+        60.0
+      ],
+      "width": 120.0,
+      "height": 120.0,
+      "plan_sx": 2.0,
+      "legend_sx": 3.8,
+      "trim_body": [
+        -60.0,
+        -60.0,
+        60.0,
+        60.0
+      ],
+      "source_block": "custom_scx_v3.3"
+    },
+    "SCX_KNX_PANEL_6": {
+      "anchor": "center",
+      "local_bbox": [
+        -60.0,
+        -60.0,
+        60.0,
+        60.0
+      ],
+      "width": 120.0,
+      "height": 120.0,
+      "plan_sx": 2.0,
+      "legend_sx": 3.8,
+      "trim_body": [
+        -60.0,
+        -60.0,
+        60.0,
+        60.0
+      ],
+      "source_block": "custom_scx_v3.3"
+    },
+    "SCX_KNX_PANEL_8": {
+      "anchor": "center",
+      "local_bbox": [
+        -60.0,
+        -60.0,
+        60.0,
+        60.0
+      ],
+      "width": 120.0,
+      "height": 120.0,
+      "plan_sx": 2.0,
+      "legend_sx": 3.8,
+      "trim_body": [
+        -60.0,
+        -60.0,
+        60.0,
+        60.0
+      ],
+      "source_block": "custom_scx_v3.3"
+    },
     "SCX_KNX_PANEL": {
       "anchor": "center",
       "local_bbox": [
@@ -156,7 +276,7 @@
       ],
       "width": 120.0,
       "height": 120.0,
-      "plan_sx": 2.05,
+      "plan_sx": 2.0,
       "legend_sx": 3.8,
       "trim_body": [
         -60.0,
@@ -164,27 +284,7 @@
         60.0,
         60.0
       ],
-      "source_block": "开关"
-    },
-    "SCX_KNX_PANEL_8": {
-      "anchor": "center",
-      "local_bbox": [
-        -80.0,
-        -60.0,
-        80.0,
-        60.0
-      ],
-      "width": 160.0,
-      "height": 120.0,
-      "plan_sx": 1.85,
-      "legend_sx": 3.6,
-      "trim_body": [
-        -80.0,
-        -60.0,
-        80.0,
-        60.0
-      ],
-      "source_block": "custom_scx_v3"
+      "source_block": "custom_scx_v3.3"
     },
     "SCX_PRESENCE_SENSOR": {
       "anchor": "center",

@@ -12,7 +12,7 @@ real-world millimeter DIN-rail / architectural proportions:
     - SCX_MOD_DR_RELAY      (45 x 55 mm) : LTECH (雷特) DR Switching Relay Module
 
   Floorplan & Legend Device Symbols (1:1 mm):
-    - SCX_KNX_PANEL_8       (160 x 120 mm): 8-Key KNX Smart Panel (2x4 cyan grid matching SCX_KNX_PANEL)
+    - SCX_KNX_PANEL_1/2/3/4/6/8 (120 x 120 mm): Full 1/2/3/4/6/8-Key Square 86-Type KNX Panels (CITRON SC-ST2 metal bezel + cyan side light-bar product style; SCX_KNX_PANEL aliases 4-Key)
     - SCX_ROLLER_MOTOR      (494 x 82 mm) : KNX Tubular Roller Blind Motor (HDL 35-KNX)
     - SCX_IPAD_WALL         (320 x 230 mm): iPad Wall-Mount Kit (定制款 Air)
     - SCX_WEAK_BOX          (600 x 263 mm): Weak-Current Box R (matching SCX_POWER_BOX style in deep blue)
@@ -246,19 +246,62 @@ def build_all_custom_blocks_lisp() -> str:
     f.append(_mtext(0.0, -12.5, "DALI RELAY", 2.3, color=8))
     blocks.append(_wrap_block("SCX_MOD_DR_RELAY", f))
 
-    # 5. SCX_KNX_PANEL_8 (160 x 120 mm — 8-Key KNX Panel, matching SCX_KNX_PANEL cyan style!)
-    f = []
-    # Double-gang frame (outer + inner bezel in crisp cyan ACI 4, matching SCX_KNX_PANEL)
-    f.append(_rect(-80.0, -60.0, 80.0, 60.0, color=4, cw=3.5))
-    f.append(_line(0.0, -60.0, 0.0, 60.0, color=4))
-    # 4 horizontal key dividers on each side (2 columns x 4 rows = 8 keys!)
-    for y_div in (-30.0, 0.0, 30.0):
-        f.append(_line(-80.0, y_div, 80.0, y_div, color=4))
-    # Tiny cyan LED/rocker dash inside each of the 8 keys (matching SCX_KNX_PANEL's inner ticks!)
-    for kx in (-40.0, 40.0):
-        for ky in (-45.0, -15.0, 15.0, 45.0):
-            f.append(_line(kx - 14.0, ky, kx + 14.0, ky, color=140))
-    blocks.append(_wrap_block("SCX_KNX_PANEL_8", f))
+    # 5. Full 1 / 2 / 3 / 4 / 6 / 8-Key SQUARE 86-Type KNX Panels (all exact 120 x 120 mm squares!)
+    # Styled directly after CITRON SC-ST2 brushed-metal square panels: crisp square outer bezel (ACI 4),
+    # signature left/right cyan side light-bars (x = +-56), recessed inner keyplate ([-51..+51]),
+    # sharp geometric key partitions, and subtle centered horizontal indicator pills per key.
+    def _make_square_panel_forms(keys: int) -> list[str]:
+        pf: list[str] = []
+        # Outer 120x120 perfect square bezel (ACI 4 cyan)
+        pf.append(_rect(-60.0, -60.0, 60.0, 60.0, color=4, cw=3.4))
+        # Signature left & right subtle vertical light-bar edge accents (CITRON product DNA)
+        pf.append(_poly([(-55.8, -51.0), (-55.8, 51.0)], color=140, closed=False, cw=1.8))
+        pf.append(_poly([(55.8, -51.0), (55.8, 51.0)], color=140, closed=False, cw=1.8))
+        # Recessed inner 102x102 square keyplate frame
+        in_h = 51.0
+        pf.append(_rect(-in_h, -in_h, in_h, in_h, color=4, cw=1.4))
+
+        # Key grid layout (cols, rows) inside [-51..+51] x [-51..+51]
+        grid_map = {1: (1, 1), 2: (2, 1), 3: (3, 1), 4: (2, 2), 6: (2, 3), 8: (2, 4)}
+        cols, rows = grid_map[keys]
+        cw_cell = (2.0 * in_h) / cols
+        ch_cell = (2.0 * in_h) / rows
+
+        # Vertical key dividers
+        for ci in range(1, cols):
+            vx = -in_h + ci * cw_cell
+            pf.append(_poly([(vx, -in_h), (vx, in_h)], color=4, closed=False, cw=2.2))
+
+        # Horizontal key dividers (for 8-key: bold center y=0 main quadrant seam + fine +-25.5 sub-key seams!)
+        for ri in range(1, rows):
+            hy = -in_h + ri * ch_cell
+            is_mid = abs(hy) < 1.0
+            pf.append(
+                _poly(
+                    [(-in_h, hy), (in_h, hy)],
+                    color=4 if (keys != 8 or is_mid) else 140,
+                    closed=False,
+                    cw=2.2 if (keys != 8 or is_mid) else 1.2,
+                )
+            )
+
+        # Tactile horizontal indicator bar inside every key cell
+        bar_hw = min(13.0, cw_cell * 0.24)
+        bar_cw = 2.0 if rows <= 2 else 1.5
+        for ci in range(cols):
+            kx = -in_h + (ci + 0.5) * cw_cell
+            for ri in range(rows):
+                ky = -in_h + (ri + 0.5) * ch_cell
+                pf.append(_poly([(kx - bar_hw, ky), (kx + bar_hw, ky)], color=140, closed=False, cw=bar_cw))
+                # Micro status LED dot on 1/2/3/4-key panels (too dense on 6/8-key)
+                if keys <= 4:
+                    pf.append(_circle(kx, ky + min(11.0, ch_cell * 0.16), 2.1, color=4))
+        return pf
+
+    for k_cnt in (1, 2, 3, 4, 6, 8):
+        blocks.append(_wrap_block(f"SCX_KNX_PANEL_{k_cnt}", _make_square_panel_forms(k_cnt)))
+    # Legacy alias SCX_KNX_PANEL -> exact square 4-key v3.3 block!
+    blocks.append(_wrap_block("SCX_KNX_PANEL", _make_square_panel_forms(4)))
 
     # 6. SCX_OPEN_CURTAIN_MOTOR (494 x 82 mm — Clean HDL MWC1-KT.10 Open Curtain Motor, zero stray glyphs!)
     f = []

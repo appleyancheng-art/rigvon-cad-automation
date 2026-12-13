@@ -1,4 +1,4 @@
-# 睿光智能 CAD 施工对接图自动化（内部分发生产版 v3.2）
+# 睿光智能 CAD 施工对接图自动化（内部分发生产版 v3.3）
 
 > **更新日期**：`2026-12-13` ｜ **分发仓库**：`https://github.com/appleyancheng-art/rigvon-cad-automation`
 
@@ -23,12 +23,12 @@
 
 ## 一、最高优先级出图红线（严禁违背）
 
-1. **必须先读 Skill 与图鉴**：画任何图纸前，先读取 `skill/rigvon-cad-drawing/SKILL.md`、`skill/rigvon-cad-drawing/references/drawing-rules.md` 与 `skill/rigvon-cad-drawing/references/scx_symbol_catalog.png`（39 个内置标准图块 + 8 种线型图鉴）。
-2. **严禁手搓画图、严禁绕过引擎用 `ezdxf` / `AcCoreConsole` 重绘母版块**：严禁在空白图或客户原图里手画图框、图例、标题栏、电箱、面板、灯具或自造 `SCX_*` / `XH_*` 假块！必须走内置 39 块母版 `templates/rigvon_scx_standard.dwg` 与统一引擎 `engine/scx_project_runner.py`。
-3. **强制 5 步流水线（内置 `<1s` 零交叉自动布线 + 五门禁硬质检）**：
+1. **必须先读 Skill 与图鉴**：画任何图纸前，先读取 `skill/rigvon-cad-drawing/SKILL.md`、`skill/rigvon-cad-drawing/references/drawing-rules.md` 与 `skill/rigvon-cad-drawing/references/scx_symbol_catalog.png`（44 个内置标准图块含 1/2/3/4/6/8 键正方形面板 + 8 种线型图鉴）。
+2. **严禁手搓画图、严禁绕过引擎用 `ezdxf` / `AcCoreConsole` 重绘母版块；缺省图标先询问后按风格自绘**：严禁在空白图或客户原图里手画图框、图例、标题栏或已内置母版块！必须走内置 44 块母版 `templates/rigvon_scx_standard.dwg` 与统一引擎 `engine/scx_project_runner.py`。若方案出现图块库暂未收录的新产品/新模块图标，须先询问用户是否需要按沈晨笑标准版矢量风格现场自绘，经确认后编写原生 `BLOCK` 纳入出图。
+3. **强制 5 步流水线（面板 0mm 贴墙吸附 + 内置 `<1s` 零交叉自动布线 + 六门禁硬质检）**：
    - 第 1 步：`engine/extract_orig_dwg.py --inspect` 勘察客户原始 `.dwg` 的平面/天花区域；
-   - 第 2 步：`engine/extract_orig_dwg.py --extract` 提取 `0.05mm` 极细灰阶底图（支持 `--crop-walls` 裁外框、`--exclude-layers` 剥旧层、`--keep-orig-icons` 量测原图标框）、带标尺网格图及含 `other_objects`（`IMAGE/OLE2FRAME`）的 `<name>_candidates.json`；
-   - 第 3 步：参照 `examples/project_spec.example.json` 填写 `project_spec.json`（**`routes` 留空 `{}`** 直接交给 `engine/scx_auto_router.py` 非均匀精确网格自动求解零交叉零波折布线，支持 P007 木作回路与 P009 网络监控专页）；
+   - 第 2 步：`engine/extract_orig_dwg.py --extract` 提取 `0.05mm` 极细灰阶底图（导出 `wall_segments`，支持 `--crop-walls`、`--exclude-layers`、`--keep-orig-icons`）、带标尺网格图及含 `other_objects`（`IMAGE/OLE2FRAME`）的 `<name>_candidates.json`；
+   - 第 3 步：参照 `examples/project_spec.example.json` 填写 `project_spec.json`（所有壁装智能面板须标明 `wall_x`/`wall_y` + `wall_side` 或 `snap_to_wall: true` 实现 **0.0 mm 紧贴墙面**；**`routes` 留空 `{}`** 直接交给 `engine/scx_auto_router.py` 非均匀精确网格自动求解零交叉零波折布线，支持 P007 木作回路与 P009 网络监控专页）；
    - 第 4 步：运行 `engine/scx_project_runner.py --spec <json> --preview-only`，**五门禁硬质检（交叉含单线 180° 自重叠 / 压设备 / 端点缝隙 / 100% 覆盖 / 电箱不重叠不超框）全为 `0 / 0 / 0 / 0 / 0` 且末端波折为 `0`**；
    - 第 5 步：运行 `engine/scx_project_runner.py --spec <json>`（可按需加 `--no-pdf` 或 `--keep-orig-icons`）多行 staged `.lsp` 极速写盘并通过实机 **Gate 6（`EXTMIN/EXTMAX`）** 后视觉验收交付。
 4. **Mac AutoCAD 铁律**：保持 `METALMODE = 1`（严禁设 `0` 造成缩放汉字乱码）；**严禁设置 `BACKGROUNDPLOT` 或 `FILEDIA = 0`**；不要用命令行 `_.-INSERT`。

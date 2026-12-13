@@ -118,8 +118,48 @@ def _dump_dwg_via_autocad(dwg_path: Path, out_tsv: Path) -> None:
            (setq _n (1+ _n)))
           ((= _t "INSERT")
            (setq _p1 (cdr (assoc 10 _e)) _bn (cdr (assoc 2 _e)))
-           (princ (strcat "INSERT\\t" _lay "\\t" (itoa _col) "\\t" (_s (car _p1)) "," (_s (cadr _p1)) "\\t" _bn "\\n") _f)
-           (setq _n (1+ _n)))
+           (setq _sx (if (assoc 41 _e) (cdr (assoc 41 _e)) 1.0))
+           (setq _sy (if (assoc 42 _e) (cdr (assoc 42 _e)) 1.0))
+           (setq _rot (if (assoc 50 _e) (cdr (assoc 50 _e)) 0.0))
+           (princ (strcat "INSERT\\t" _lay "\\t" (itoa _col) "\\t" (_s (car _p1)) "," (_s (cadr _p1)) "\\t" _bn "\\t" (_s _sx) "," (_s _sy) "," (_s _rot) "\\n") _f)
+           (setq _n (1+ _n))
+           ;; Expand 1-level block geometry (doors, walls, furniture, fixtures inside renovation DWG blocks)
+           (setq _bdef (tblobjname "BLOCK" _bn))
+           (if (and _bdef (= (abs _sx) (abs _sy)) (< (abs _sx) 100.0))
+             (progn
+               (setq _cs (cos _rot) _sn (sin _rot) _bx0 (car _p1) _by0 (cadr _p1) _be (entnext _bdef) _bc 0)
+               (while (and _be (< _bc 250))
+                 (setq _bed (entget _be) _bt (cdr (assoc 0 _bed)))
+                 (cond
+                   ((= _bt "LINE")
+                    (setq _q1 (cdr (assoc 10 _bed)) _q2 (cdr (assoc 11 _bed)))
+                    (setq _x1 (+ _bx0 (- (* (car _q1) _sx _cs) (* (cadr _q1) _sy _sn)))
+                          _y1 (+ _by0 (+ (* (car _q1) _sx _sn) (* (cadr _q1) _sy _cs)))
+                          _x2 (+ _bx0 (- (* (car _q2) _sx _cs) (* (cadr _q2) _sy _sn)))
+                          _y2 (+ _by0 (+ (* (car _q2) _sx _sn) (* (cadr _q2) _sy _cs))))
+                    (princ (strcat "LINE\\t" _lay "\\t" (itoa _col) "\\t" (_s _x1) "," (_s _y1) "\\t" (_s _x2) "," (_s _y2) "\\n") _f)
+                    (setq _n (1+ _n)))
+                   ((= _bt "CIRCLE")
+                    (setq _q1 (cdr (assoc 10 _bed)) _br (* (cdr (assoc 40 _bed)) (abs _sx)))
+                    (setq _x1 (+ _bx0 (- (* (car _q1) _sx _cs) (* (cadr _q1) _sy _sn)))
+                          _y1 (+ _by0 (+ (* (car _q1) _sx _sn) (* (cadr _q1) _sy _cs))))
+                    (princ (strcat "CIRCLE\\t" _lay "\\t" (itoa _col) "\\t" (_s _x1) "," (_s _y1) "\\t" (_s _br) "\\n") _f)
+                    (setq _n (1+ _n)))
+                   ((= _bt "LWPOLYLINE")
+                    (setq _bcl (if (= 1 (logand 1 (if (assoc 70 _bed) (cdr (assoc 70 _bed)) 0))) "1" "0") _bpts "")
+                    (foreach _bg _bed
+                      (if (= (car _bg) 10)
+                        (progn
+                          (setq _lx (car (cdr _bg)) _ly (cadr (cdr _bg)))
+                          (setq _wx (+ _bx0 (- (* _lx _sx _cs) (* _ly _sy _sn)))
+                                _wy (+ _by0 (+ (* _lx _sx _sn) (* _ly _sy _cs))))
+                          (setq _bpts (strcat _bpts (if (= _bpts "") "" ";") (_s _wx) "," (_s _wy))))))
+                    (if (/= _bpts "")
+                      (progn
+                        (princ (strcat "LWPOLYLINE\\t" _lay "\\t" (itoa _col) "\\t" _bcl "\\t" _bpts "\\n") _f)
+                        (setq _n (1+ _n)))))
+                 )
+                 (setq _be (entnext _be) _bc (1+ _bc))))))
         )
         (setq _i (1+ _i))))
     (close _f)
@@ -202,6 +242,16 @@ def _parse_tsv(tsv_path: Path) -> list[dict]:
                 if clean_txt:
                     ents.append({"t": et, "lay": lay, "col": col, "c": (x, y), "h": h, "txt": clean_txt,
                                  "bbox": (x, y, x, y)})
+            elif et == "INSERT":
+                x, y = map(float, cols[3].split(","))
+                bn = cols[4].strip()
+                rot = 0.0
+                if len(cols) > 5 and "," in cols[5]:
+                    parts = cols[5].split(",")
+                    if len(parts) >= 3:
+                        rot = float(parts[2])
+                ents.append({"t": "INSERT", "lay": lay, "col": col, "c": (x, y), "bn": bn, "rot": rot,
+                             "bbox": (x, y, x, y)})
         except Exception:
             continue
     return ents
@@ -334,36 +384,36 @@ def _extract_window(
     print(f"Window [{x1:.0f},{y1:.0f}]..[{x2:.0f},{y2:.0f}] -> {len(sub)} entities, size={w:.0f}x{h:.0f}mm, center=({cx:.1f},{cy:.1f})")
 
     def _write_base_lsp(dst: Path, col_solid: int, col_dashed: int, lw_code: int) -> None:
-        lines: list[str] = []
+        lines: list[str] = ['(if (not _base_ss) (setq _base_ss (ssadd)))']
         for e in sub:
             t = e["t"]
             c_use = col_dashed if e["col"] in (8, 9, 250, 251, 252, 253) else col_solid
             if t == "LINE":
                 (ax, ay), (bx, by) = e["pts"]
                 lines.append(
-                    f'(entmake \'((0 . "LINE") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_code}) '
-                    f'(100 . "AcDbLine") (10 {ax:.2f} {ay:.2f} 0.0) (11 {bx:.2f} {by:.2f} 0.0)))'
+                    f'(if (entmake \'((0 . "LINE") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_code}) '
+                    f'(100 . "AcDbLine") (10 {ax:.2f} {ay:.2f} 0.0) (11 {bx:.2f} {by:.2f} 0.0))) (ssadd (entlast) _base_ss))'
                 )
             elif t == "LWPOLYLINE":
                 pts = e["pts"]
                 v_str = " ".join(f"(10 {px:.2f} {py:.2f})" for px, py in pts)
                 fl = 1 if e.get("closed") else 0
                 lines.append(
-                    f'(entmake \'((0 . "LWPOLYLINE") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_code}) '
-                    f'(100 . "AcDbPolyline") (90 . {len(pts)}) (70 . {fl}) (43 . 0.0) {v_str}))'
+                    f'(if (entmake \'((0 . "LWPOLYLINE") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_code}) '
+                    f'(100 . "AcDbPolyline") (90 . {len(pts)}) (70 . {fl}) (43 . 0.0) {v_str})) (ssadd (entlast) _base_ss))'
                 )
             elif t == "CIRCLE":
                 (px, py), r = e["c"], e["r"]
                 lines.append(
-                    f'(entmake \'((0 . "CIRCLE") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_code}) '
-                    f'(100 . "AcDbCircle") (10 {px:.2f} {py:.2f} 0.0) (40 . {r:.2f})))'
+                    f'(if (entmake \'((0 . "CIRCLE") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_code}) '
+                    f'(100 . "AcDbCircle") (10 {px:.2f} {py:.2f} 0.0) (40 . {r:.2f}))) (ssadd (entlast) _base_ss))'
                 )
             elif t == "ARC":
                 (px, py), r, a1, a2 = e["c"], e["r"], e["a1"], e["a2"]
                 lines.append(
-                    f'(entmake \'((0 . "ARC") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_code}) '
+                    f'(if (entmake \'((0 . "ARC") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_code}) '
                     f'(100 . "AcDbCircle") (10 {px:.2f} {py:.2f} 0.0) (40 . {r:.2f}) '
-                    f'(100 . "AcDbArc") (50 . {a1:.5f}) (51 . {a2:.5f})))'
+                    f'(100 . "AcDbArc") (50 . {a1:.5f}) (51 . {a2:.5f}))) (ssadd (entlast) _base_ss))'
                 )
         dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -372,9 +422,11 @@ def _extract_window(
     _write_base_lsp(grey_lsp, col_solid=8, col_dashed=252, lw_code=5)    # 0.05mm ultra-thin grey base!
     _write_base_lsp(color_lsp, col_solid=251, col_dashed=40, lw_code=9)   # 0.09mm P008 color base!
 
-    # Normalized relative segments + room labels
+    # Normalized relative segments + room labels + exact vector device/light candidates (no blind eyeballing!)
     rel_segs: list[list[float]] = []
     texts: list[dict] = []
+    inserts: list[dict] = []
+    circle_lights: list[dict] = []
     for e in sub:
         if e["t"] == "LINE":
             (ax, ay), (bx, by) = e["pts"]
@@ -387,23 +439,42 @@ def _extract_window(
         elif e["t"] in ("TEXT", "MTEXT"):
             tx, ty = e["c"]
             texts.append({"text": e["txt"], "rx": round(tx - cx, 1), "ry": round(ty - cy, 1), "layer": e["lay"]})
+        elif e["t"] == "INSERT":
+            ix, iy = e["c"]
+            inserts.append({"block": e["bn"], "rx": round(ix - cx, 1), "ry": round(iy - cy, 1), "rot": round(e["rot"], 3), "layer": e["lay"]})
+        elif e["t"] == "CIRCLE" and 20.0 <= e["r"] <= 180.0:
+            ix, iy = e["c"]
+            circle_lights.append({"rx": round(ix - cx, 1), "ry": round(iy - cy, 1), "r": round(e["r"], 1), "layer": e["lay"]})
 
-    # Recommend optimal PLAN_S so the floorplan fits comfortably inside SCX_FRAME_A3 active canvas (15500 x 14200 mm)
-    rec_scale = round(min(15500.0 / max(1.0, w), 14200.0 / max(1.0, h), 1.25), 3)
+    # Recommend optimal PLAN_S so the floorplan fits comfortably inside SCX_FRAME_A3 safe canvas (14800 x 14600 mm centered at 14900, 9650)
+    rec_scale = round(min(14800.0 / max(1.0, w), 14600.0 / max(1.0, h), 1.15), 3)
     meta = {
         "name": name,
         "window": [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
         "orig_center": [round(cx, 1), round(cy, 1)],
         "size_mm": [round(w, 1), round(h, 1)],
         "recommended_plan_scale": rec_scale,
+        "recommended_plan_cx": 14900.0,
+        "recommended_plan_cy": 9650.0,
         "grey_lsp": str(grey_lsp.resolve()),
         "color_lsp": str(color_lsp.resolve()),
         "entity_count": len(sub),
         "texts": texts,
+        "inserts": inserts,
+        "circle_lights": circle_lights,
         "segments": rel_segs,
     }
     meta_path = out_dir / f"{name}_meta.json"
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    cand_path = out_dir / f"{name}_candidates.json"
+    cand_path.write_text(json.dumps({
+        "orig_center": [round(cx, 1), round(cy, 1)],
+        "size_mm": [round(w, 1), round(h, 1)],
+        "recommended_plan_scale": rec_scale,
+        "texts": texts,
+        "inserts": inserts,
+        "circle_lights": circle_lights,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # Render high-resolution coordinate-grid PNG so ANY AI agent can accurately read (rx, ry) mm coordinates!
     W, H = 2200, 1800

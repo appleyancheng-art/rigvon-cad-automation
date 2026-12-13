@@ -1,8 +1,8 @@
 # 睿光智能 CAD 施工对接图自动化（内部标准分发版）
 
-> **当前标准版本**：**沈晨笑标准版 v3.0.1** ｜ **最近更新日期**：**`2026-12-12`** ｜ **完整变更**：[CHANGELOG.md](CHANGELOG.md)
+> **当前标准版本**：**沈晨笑标准版 v3.1** ｜ **最近更新日期**：**`2026-12-13`** ｜ **完整变更**：[CHANGELOG.md](CHANGELOG.md)
 
-一套开箱即用的 **Mac 版 AutoCAD（2024/2025/2026）+ AutoLISP MCP + 39 块合一母版 + 配置驱动通用出图引擎**，支持 **Codex、Antigravity、Claude Code、Cursor、豆包/Trae 等任意 AI 助手**按睿光智能「沈晨笑标准版」规范全自动生成可编辑施工对接图（`.dwg` + 带书签合并 ISO A3 `.pdf`）。
+一套开箱即用的 **Mac 版 AutoCAD（2024/2025/2026）+ AutoLISP MCP + 39 块合一母版 + 全自动零交叉布线引擎 + 五门禁质检**，支持 **Codex、Antigravity、Claude Code、Cursor、豆包/Trae 等任意 AI 助手**按睿光智能「沈晨笑标准版」规范全自动生成可编辑施工对接图（`.dwg` + 带书签合并 ISO A3 `.pdf`）。
 
 ---
 
@@ -10,7 +10,8 @@
 
 | 更新日期 | 版本 | 主要更新内容 |
 | :--- | :---: | :--- |
-| **`2026-12-12`** | **`v3.0.1`** | **明确首次安装 / 日常直接复用 / 原地版本更新三套标准 SOP**：强制固定克隆至永久目录 `~/rigvon-cad-automation`（禁入临时对话目录）、先查已装禁止重复克隆、明确豆包等客户端可直接终端运行 5 步脚本无需强依赖原生 MCP、给出同事一键原地更新指令 |
+| **`2026-12-13`** | **`v3.1`** | **全面吸收外部两台 Mac（Codex + 豆包）实战复盘**：新增全自动零交叉避障正交布线器 `engine/scx_auto_router.py`（50 射灯 0.12s 自动出图，告别 15 轮手调）；升级为**五门禁硬质检**（新增 Gate 4 100% 覆盖拦截漏灯 + Gate 5 电箱防堆叠与安全区防越框）；修复 `extract_orig_dwg.py` 空底图并新增嵌套块展开与矢量候选点 JSON；P001 宽模块按实测宽度自动 1–3 排换行；P003–P008 自动居中缩放绝不撞标题栏；P002 省略 `(0只)` 并支持 4/6/8 键面板；P008 自动生成灯具定位尺寸；MCP 忽略 macOS 屏幕共享浮标误判并自动批准天正/外部参照弹窗；`setup.sh` 与全命令强制 `--python ">=3.11"` 根治默认 Python 3.9 报错 |
+| **2026-12-12** | **v3.0.1** | 补全跨 Agent 防重复克隆、强制永久目录 `~/rigvon-cad-automation`、一键原地更新（`git pull --ff-only && ./setup.sh`）及豆包终端直跑免卡原生 MCP 指引 |
 | **2026-12-12** | **v3.0** | **分发版与研发源仓库（`-Source`）彻底分离**；39 块合一零缺陷母版开箱即用 + 39 块可视化图鉴；新增通用客户原图提取器 `extract_orig_dwg.py`（带 500/1000mm 坐标网格图）与配置驱动出图器 `scx_project_runner.py`；MCP 根治豆包/搜狗等中文输入法吞字符与中文用户名兼容问题；`setup.sh` 支持跨 Agent 一键安装、自动写入 Codex MCP 与 `--doctor` 体检 |
 | **2026-12-12** | **v2.3** | 新增线与非目标设备避障门禁（`find_wire_device_overlaps`）与端点贴合门禁（`find_endpoint_gaps`）；实测全部图块真实边界实现 0.00mm 贴边；修复 P004 橙线压 `K3` 顶边并消除 P003 机箱周边跨系统交叉 |
 | **2026-12-12** | **v2.2** | 新增零交叉门禁（`find_ortho_crossings`）；灰阶底图注入 `0.05mm` 极细 PDF 线宽；强制 `METALMODE = 1` 根治缩放汉字乱码 |
@@ -37,7 +38,7 @@ cd ~/rigvon-cad-automation && chmod +x setup.sh && ./setup.sh
 2. 校验 `uv` 与 Python 依赖，自动检测本机 AutoCAD 2024/2025/2026 版本；
 3. 自动将 8 种自定义线型写入本机 AutoCAD `acadiso.lin`（保留 `.rigvon_bak` 备份）；
 4. 自动向 `~/.codex/config.toml` 追加 `[mcp_servers.autocad]`（保留 `.rigvon_bak` 备份）并输出 Antigravity MCP 配置片段；
-5. 自动运行 `--doctor` 体检并执行 1 秒离线三门禁自检（`0 交叉 / 0 压设备 / 0 端点缝隙`）。
+5. 自动运行 `--doctor` 体检并执行 1 秒离线自动布线与五门禁自检（`0 交叉 / 0 压设备 / 0 端点缝隙 / 0 漏接 / 0 布局问题`）。
 
 > **安装后 3 个关键说明**：
 > 1. **重启 Codex / Antigravity / Claude Code** 让新安装的 Skill 与 MCP 生效；
@@ -49,7 +50,7 @@ cd ~/rigvon-cad-automation && chmod +x setup.sh && ./setup.sh
 ## 二、日常画图（装过一次就一直直接用，不要重装）
 
 电脑上装过一次后，以后每次画新项目只需把「客户原始装修 `.dwg` + 方案 PDF」发给 AI，并说：
-> 请直接使用本机已安装的 `rigvon-cad-drawing` Skill（不要重新克隆仓库），严格按 5 步命令行流程和三门禁质检帮我生成沈晨笑标准版施工图和合并 A3 PDF。
+> 请直接使用本机已安装的 `rigvon-cad-drawing` Skill（不要重新克隆仓库），严格按 5 步命令行流程、自动布线与五门禁质检帮我生成沈晨笑标准版施工图和合并 A3 PDF。
 
 ---
 
@@ -72,11 +73,12 @@ cd ~/rigvon-cad-automation && git pull --ff-only && ./setup.sh
 
 - `skill/rigvon-cad-drawing/`：强约束绘图 Skill（[SKILL.md](skill/rigvon-cad-drawing/SKILL.md)、[drawing-rules.md](skill/rigvon-cad-drawing/references/drawing-rules.md) 与 [39 块+8 线型图鉴](skill/rigvon-cad-drawing/references/scx_symbol_catalog.png)）
 - `templates/`：**39 块合一零缺陷空白母版** `rigvon_scx_standard.dwg`、8 种自定义线型 `rigvon_scx.lin`、39 块实测精确尺寸目录 `scx_native_blocks.json`
-- `engine/`：4 个通用生产脚本：
-  - `extract_orig_dwg.py`：任意客户装修 `.dwg` 自动视图聚类勘察 + 0.05mm 极细底图提取 + 500/1000mm 坐标网格图生成
-  - `scx_project_runner.py`：配置驱动一键成图引擎（内置三门禁自动质检与 1 秒离线预演）
-  - `scx_builder.py` & `cad_engine.py`：沈晨笑标准版画图与几何避障核心库
+- `engine/`：5 个通用生产模块：
+  - `extract_orig_dwg.py`：任意客户装修 `.dwg` 自动视图聚类勘察 + 0.05mm 极细底图提取（含 `_base_ss` 绑定与嵌套块展开）+ 500/1000mm 坐标网格图 + 矢量候选点表 `<name>_candidates.json`
+  - `scx_auto_router.py`：全自动零交叉避障正交布线器（50 射灯 0.12s 自动求解 P003 KNX/DALI、P004 电源、P005 双线蛇形、P006 独立回路）
+  - `scx_project_runner.py`：配置驱动一键成图引擎（自动居中缩放 + P001 真实宽度自动换行 + P002 精简统计 + P008 自动定位标注 + 五门禁硬质检）
+  - `scx_builder.py` & `cad_engine.py`：沈晨笑标准版画图与几何避障核心库（含 `entnext` 空底图双保险）
   - `qa_render.py`：180 DPI 全页 + 450 DPI 关键接点视觉验收渲染器
-- `examples/`：[project_spec.example.json](examples/project_spec.example.json)（可直接复制修改的标准项目配置模板）
-- `autocad-mac-mcp/`：深度加固的 Mac AutoCAD MCP 服务（强制原生 `ABC` 键盘免疫豆包/搜狗输入法吞字符、支持中文用户名、自动检测 AutoCAD 2024–2026、5K/6K 屏幕截图防超限）
+- `examples/`：[project_spec.example.json](examples/project_spec.example.json)（可直接复制修改的标准项目配置模板，默认 `"routes": {}` 走自动布线）
+- `autocad-mac-mcp/`：深度加固的 Mac AutoCAD MCP 服务（强制原生 `ABC` 键盘免疫豆包/搜狗输入法、中文用户名支持、忽略 macOS 屏幕共享浮标防误超时、自动批准天正/外部参照缺失弹窗、自动检测 AutoCAD 2024–2026、5K/6K 屏幕截图防超限）
 - `tools/autocad_viewport_guard/`：macOS 26/27 原生菜单栏视口守护程序（`AutoCAD视口守护.app`）

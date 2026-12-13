@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 MODE="full"
 if [[ "${1:-}" == "--sync-skill" ]]; then
@@ -92,11 +93,11 @@ PY
 
   echo "   [OK] Detected AutoCAD Bundle ID: $AUTOCAD_BUNDLE"
 
-  if [[ -f "$REPO_DIR/engine/scx_project_runner.py" && -f "$REPO_DIR/examples/project_spec.example.json" ]]; then
-    echo "   Running offline 3-gate QA smoke test on examples/project_spec.example.json ..."
-    uv run --with "mcp>=1.2,<2" --with pyproj --with pymupdf --with pillow python3 \
+  if [[ -f "$REPO_DIR/engine/scx_project_runner.py" && -f "$REPO_DIR/engine/scx_auto_router.py" && -f "$REPO_DIR/examples/project_spec.example.json" ]]; then
+    echo "   Running offline 5-gate QA + Auto-Router smoke test on examples/project_spec.example.json ..."
+    uv run --python ">=3.11" --with "mcp>=1.2,<2" --with pyproj --with pymupdf --with pillow python3 \
       "$REPO_DIR/engine/scx_project_runner.py" --spec "$REPO_DIR/examples/project_spec.example.json" --preview-only >/dev/null
-    echo "   [OK] Offline 3-gate QA smoke test PASSED (0 crossings / 0 overlaps / 0 endpoint gaps)"
+    echo "   [OK] Offline 5-gate QA + Auto-Router smoke test PASSED (0 cross / 0 overlap / 0 gap / 0 missing / 0 layout)"
   fi
 
   if [[ -f "$HOME/.codex/config.toml" ]] && grep -q "mcp_servers.autocad" "$HOME/.codex/config.toml"; then
@@ -126,7 +127,7 @@ if ! command -v uv >/dev/null 2>&1; then
   exit 1
 fi
 UV_BIN="$(command -v uv)"
-uv run --with "mcp>=1.2,<2" --with pyproj --with pymupdf --with pillow --with ezdxf python3 -c "import mcp, pyproj, pymupdf, PIL, ezdxf; print('   [OK] Python deps OK')"
+uv run --python ">=3.11" --with "mcp>=1.2,<2" --with pyproj --with pymupdf --with pillow --with ezdxf python3 -c "import mcp, pyproj, pymupdf, PIL, ezdxf; print('   [OK] Python 3.11+ deps OK')"
 
 echo "=== 2. Syncing 8 Rigvon custom linetypes into local AutoCAD acadiso.lin (with backup) ==="
 python3 - "$REPO_DIR" <<'PY'
@@ -148,7 +149,7 @@ ms, me = ";; === RIGVON SCX CUSTOM LINETYPES START ===", ";; === RIGVON SCX CUST
 if ms in txt and me in txt:
     txt = txt.split(ms)[0].rstrip() + "\n" + txt.split(me)[1]
 block = "\n" + ms + "\n" + lin_src.read_text(encoding="utf-8").strip() + "\n" + me + "\n"
-safe = [";; Rigvon IntelliCasa (SCX Standard v3.0) Custom Cable Linetypes" if (ln.startswith(";;") and "Rigvon" in ln) else ln for ln in (txt.rstrip() + "\n" + block).splitlines()]
+safe = [";; Rigvon IntelliCasa (SCX Standard v3.1) Custom Cable Linetypes" if (ln.startswith(";;") and "Rigvon" in ln) else ln for ln in (txt.rstrip() + "\n" + block).splitlines()]
 acad_lin.write_bytes(("\r\n".join(safe) + "\r\n").encode("gb18030", errors="replace"))
 print(f"   [OK] Synced 8 custom linetypes -> {acad_lin} (backup: {bak.name})")
 PY
@@ -170,7 +171,7 @@ else:
         "\n# Added by rigvon-cad-automation setup.sh\n"
         "[mcp_servers.autocad]\n"
         f'command = "{uv_bin}"\n'
-        f'args = ["run", "--script", "{repo}/autocad-mac-mcp/server.py"]\n'
+        f'args = ["run", "--python", ">=3.11", "--script", "{repo}/autocad-mac-mcp/server.py"]\n'
         "\n[mcp_servers.autocad.env]\n"
         f'ACMCP_BUNDLE_ID = "{bundle}"\n'
     )
@@ -179,7 +180,7 @@ else:
 PY
 
 echo "=== 4. Running AutoCAD TRUSTEDPATHS setup (optional if AutoCAD is currently open) ==="
-uv run --script "$REPO_DIR/autocad-mac-mcp/server.py" --setup || true
+uv run --python ">=3.11" --script "$REPO_DIR/autocad-mac-mcp/server.py" --setup || true
 
 echo ""
 run_doctor
@@ -197,7 +198,7 @@ cat <<JSON
   "mcpServers": {
     "autocad": {
       "command": "$UV_BIN",
-      "args": ["run", "--script", "$REPO_DIR/autocad-mac-mcp/server.py"],
+      "args": ["run", "--python", ">=3.11", "--script", "$REPO_DIR/autocad-mac-mcp/server.py"],
       "env": { "ACMCP_BUNDLE_ID": "$AUTOCAD_BUNDLE" }
     }
   }

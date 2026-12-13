@@ -1,16 +1,17 @@
 {
-  "_comment": "Rigvon 沈晨笑标准版 v3.0 — 通用项目配置模板（匿名示范数据，新项目复制此文件并填入 extract_orig_dwg.py 读取的真实坐标）",
+  "_comment": "Rigvon 沈晨笑标准版 v3.1 — 通用项目配置模板（匿名示范数据；新项目复制此文件并填入 extract_orig_dwg.py 读取的真实坐标，routes 留空由 v3.1 scx_auto_router.py 自动求解 0 交叉布线）",
   "project": {
     "slug": "demo_apartment",
     "name": "示例城市 · 示范住宅 1-101",
     "designer": "沈晨笑",
     "reviewer": "徐月华",
-    "draw_date": "2026-12-12",
-    "cover_date": "2026.12.12",
+    "draw_date": "2026-12-13",
+    "cover_date": "2026.12.13",
     "phone": "联系设计师",
-    "plan_scale": 0.96,
-    "plan_cx": 14850.0,
-    "plan_cy": 9650.0
+    "auto_fit": true,
+    "plan_scale": "auto",
+    "plan_cx": "auto",
+    "plan_cy": "auto"
   },
   "outputs": {
     "dir": "../outputs/demo_apartment"
@@ -96,20 +97,6 @@
   "leds_wood": [
     {"p1": [-4200.0, 1200.0], "p2": [-4200.0, 3000.0]}
   ],
-  "routes": {
-    "p003_cat6": [[-1200.0, 2200.0], [-1200.0, 900.0], [2600.0, 900.0]],
-    "p003_knx_segments": [
-      {"from": "smart_box", "to": "p_liv", "pts": [[2300.0, 900.0], [2300.0, 2200.0]]},
-      {"from": "p_liv", "to": "c_liv", "horiz_first": false},
-      {"from": "c_liv", "to": "p_mbed", "horiz_first": true},
-      {"from": "p_mbed", "to": "c_mbed", "horiz_first": true},
-      {"from": "smart_box", "to": "s_ent", "pts": [[2920.0, 900.0], [2920.0, 100.0], [3900.0, 100.0]]},
-      {"from": "s_ent", "to": "p_ent", "horiz_first": false}
-    ],
-    "p005_chains": [
-      {"hatch": "K1", "offset": 75.0, "pts": [[-3200.0, 400.0], [-3200.0, 1800.0], [-2200.0, 1800.0]]},
-      {"hatch": "K2", "offset": 75.0, "pts": [[600.0, -300.0], [600.0, 1200.0], [1800.0, 1200.0], [1800.0, 2400.0], [600.0, 2400.0], [-200.0, 2400.0], [-200.0, 1800.0]]},
-      {"hatch": "K3", "offset": 75.0, "pts": [[4200.0, 1700.0], [4200.0, 2800.0]]}
-    ]
-  }
+  "_routes_comment": "v3.1 默认留空即可由 engine/scx_auto_router.py 自动生成零交叉、零压设备、100%覆盖的正交走线；仅在客户指定特殊走线路径时按需覆写 p003_cat6 / p003_dali / p003_knx_segments / p004_bvr4 / p004_feeders / p005_chains / p006_loops。",
+  "routes": {}
 }

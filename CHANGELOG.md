@@ -4,6 +4,29 @@
 
 ---
 
+## [v3.1] - 2026-12-13
+
+- **全面落地两台外部 Mac（Codex + 豆包桌面端）实战外测复盘修复**：
+  - **新增全自动零交叉避障正交布线器（`engine/scx_auto_router.py`）**：
+    - `OrthogonalGridRouter`：网格对齐外向设备端口 + 强障碍避让 + 已走线槽独占 + 零自交正交 A*；
+    - `auto_route_star_planar`（P003 DALI 与 P004 照明电源，支持与 `BVR4`/`CAT6` 协同避让）、`auto_route_knx_hand_in_hand`（Prim MST + 正交 A* 保证 100% 连通零交叉）、`auto_route_p005_lighting`（多候选防 180° 折返双线蛇形 + 多检修口跨区自动换区，50 射灯实战 `0.12s~1.00s` 通过全门禁）、`auto_route_p006_loops`（网格错开多侧端口独立回路）。
+  - **三门禁升级为「五门禁硬质检」（`engine/scx_project_runner.py`）**：
+    - 新增 **Gate 4（100% 工程覆盖率）**：强制校验 P005 每只射灯/格栅灯距橙线 `<=25mm`（实测立即拦截旧方案 44 只漏接灯具）、P003 全部 KNX 设备连通 `SMART_BOX`、每个检修口均获供电与 DALI、P006 全部灯带与吊灯均有回路；
+    - 新增 **Gate 5（布局完整性）**：全局校验强电箱/智能机箱/弱电箱与同页设备严禁坐标重叠，且所有设备严格落在安全 A3 画布区 `X∈[6600,23200], Y∈[800,18500]` 内不压标题栏/图例。
+  - **底图提取与矢量定位升级（`engine/extract_orig_dwg.py` + `engine/cad_engine.py`）**：
+    - 修复原提取 LSP 缺失 `(ssadd (entlast) _base_ss)` 导致首次出图 0 墙体的缺陷，并在 `cad_engine.py` 增加 `entnext _prev_last` 双保险；
+    - 增加 1 层嵌套 `INSERT` 图块展开，同时导出 `<name>_candidates.json` 提供原图块与圆灯孔精确相对坐标。
+  - **排版与图纸完整性修复（`engine/scx_project_runner.py`）**：
+    - **P001**：按 `scx_native_blocks.json` 实测真实模块宽度动态计算 DIN 步距并自动 1→2→3 排换行，彻底根除 12 路执行器等宽模块互相重叠或冲出机箱边框；
+    - **P002**：动态隐藏数量为 `0` 的空负载圆圈，原生支持 4/6/8 键面板分项标注；
+    - **P003–P008**：新增 `_compute_auto_fit()` 自动居中缩放底图与点位，彻底杜绝户型冲进右侧标题栏；
+    - **P008**：新增 `draw_p008_auto_dims()` 自动生成灯具间距与靠墙定位尺寸标注（ACI `44`）。
+  - **新 Mac 兼容性与 MCP 弹窗加固（`autocad-mac-mcp/server.py` + `setup.sh` + `SKILL.md`）**：
+    - `setup.sh`、`SKILL.md` 与所有 `uv run` 命令强制加 `--python ">=3.11"`，根治新 Mac 默认 Python 3.9.6 解析 `mcp>=1.2` 失败；
+    - `server.py` 的 `_dialog()` 显式忽略 macOS 15/26/27 屏幕共享悬浮胶囊 `WindowSharingSessionButton`，彻底消除假模态弹窗导致的 `TimeoutError`；
+    - `SAFE_DIALOGS` 新增国内装修/天正 DWG 常见弹窗白名单（`不支持的对象` / `未找到参照` / `未解析的参照`）；
+    - `SKILL.md` 与分发 `AGENTS.md` 明确封杀绕过引擎自写 `ezdxf`/`AcCoreConsole` 重绘假 `SCX_*` 块与设 `FILEDIA = 0`。
+
 ## [v3.0.1] - 2026-12-12
 
 - **补全跨 Agent 防迷路安装、复用与原地更新 SOP（基于豆包桌面端实测反馈）**：

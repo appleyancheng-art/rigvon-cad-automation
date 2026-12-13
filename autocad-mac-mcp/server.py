@@ -52,6 +52,12 @@ SAFE_DIALOGS = {
     "文件已恢复": "取消",
     "Files Recovered": "Cancel",
     "Drawing Recovery": "Close",
+    # Common Chinese renovation / TArch DWG open popups (Codex real-world field report)
+    "不支持的对象": "确定",
+    "Unsupported Objects": "OK",
+    "未找到参照": "忽略未解决的参照文件",
+    "未解析的参照": "忽略未解决的参照文件",
+    "Unresolved Reference": "Ignore unresolved reference files",
 }
 
 
@@ -586,23 +592,38 @@ def autocad_kml_import(kml_path: str, layer: str, dx: float = 0, dy: float = 0, 
 
 
 def _dialog() -> dict | None:
-    """Return {'text':..., 'buttons':[...]} for a modal alert in AutoCAD, or None."""
+    """Return {'text':..., 'buttons':[...]} for a real modal alert in AutoCAD, or None.
+
+    Ignores macOS 15/26/27 floating screen-sharing indicator pills ('WindowSharingSessionButton')
+    which otherwise cause false-positive modal dialog timeouts on Macs with screen recording/sharing active.
+    """
     try:
         r = _osa('tell application "System Events" to tell process "AutoCAD"',
                  'if (count of windows) is 0 then return ""',
-                 'set w to window 1',
-                 'if subrole of w is not in {"AXDialog", "AXSystemDialog"} then return ""',
-                 'set bs to name of every button of w',
-                 'if (count of bs) is 0 then return ""',
-                 'set ts to value of every static text of w',
-                 'set AppleScript\'s text item delimiters to ","',
-                 'return (bs as text) & "||" & (ts as text)', 'end tell', timeout=20)
+                 'repeat with w in windows',
+                 '  try',
+                 '    if subrole of w is in {"AXDialog", "AXSystemDialog"} then',
+                 '      set bs to name of every button of w',
+                 '      if (count of bs) > 0 then',
+                 '        set ts to value of every static text of w',
+                 '        set AppleScript\'s text item delimiters to ","',
+                 '        set bstr to (bs as text)',
+                 '        set tstr to (ts as text)',
+                 '        if bstr is not "WindowSharingSessionButton" then return bstr & "||" & tstr',
+                 '      end if',
+                 '    end if',
+                 '  end try',
+                 'end repeat',
+                 'return ""', 'end tell', timeout=20)
     except Exception:
         return None
     if "||" not in r:
         return None
     b, t = r.split("||", 1)
-    return {"buttons": [x.strip() for x in b.split(",") if x.strip()], "text": t.strip()}
+    buttons = [x.strip() for x in b.split(",") if x.strip() and x.strip() != "WindowSharingSessionButton"]
+    if not buttons:
+        return None
+    return {"buttons": buttons, "text": t.strip()}
 
 
 @mcp.tool()

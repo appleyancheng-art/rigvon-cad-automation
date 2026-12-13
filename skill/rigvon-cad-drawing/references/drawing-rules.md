@@ -1,10 +1,10 @@
-# 睿光智能 CAD 绘图规范细则（沈晨笑标准版 v3.0）
+# 睿光智能 CAD 绘图规范细则（沈晨笑标准版 v3.1）
 
-> 更新日期：`2026-12-12`
-> 基准样本：《锦江府KNX智能施工图.dwg》 + 多轮实机显微镜定稿红线
+> 更新日期：`2026-12-13`
+> 基准样本：《锦江府KNX智能施工图.dwg》 + 多轮实机显微镜与跨客户端外测定稿红线
 > 零缺陷母版：`templates/rigvon_scx_standard.dwg`（**39 个 1:1 归心 `SCX_*` 图块全内置** + 8 种自定义线型 + 13 个语义图层）
 > 视觉图鉴：`references/scx_symbol_catalog.png`
-> 通用生产引擎：`engine/extract_orig_dwg.py` + `engine/scx_project_runner.py` + `engine/scx_builder.py` + `engine/qa_render.py`
+> 通用生产引擎：`engine/extract_orig_dwg.py` + `engine/scx_auto_router.py` + `engine/scx_project_runner.py` + `engine/scx_builder.py` + `engine/qa_render.py`
 
 ---
 
@@ -72,11 +72,13 @@
    - 每条吊顶灯带及独立开关吊灯均单独拉线，在检修口边框并排错开接入（间距 `70–85mm`），严禁合线重叠；
    - 统一用高对比度天蓝色（ACI `140`），归属 `SCX-布线-灯带回路线` 专层；
    - 每条回路线起端必须放置 `SCX_LED_START_DOT`（`r=40mm`，天蓝色实心圆点）标明电工留线头位置。
-6. **图层纯净、三门禁自动化几何验收（零交叉 + 零压设备 + 0.00mm 精确贴边）与底图细线宽**：
-   - 所有业务走线必须归属对应的 `SCX-布线-*` 专层（禁止画在 `0` 层），图框外禁止残留任何草稿线；
-   - **门禁 1 — 零交叉（`scx_builder.find_ortho_crossings() == 0`）**：机箱与检修口多路走线严格遵循平面无交叉扇出顺序与四向分区；
-   - **门禁 2 — 线段与非目标设备零重叠（`scx_builder.find_wire_device_overlaps() == 0`）**：**严禁任何导线压过、穿透或贴边擦过非终点设备符号**（如 P004 电源线贴近检修口顶边、P003 线路擦过面板/传感器/窗帘/检修口），走线必须与全部非终点设备外框保持 `>= 45–60mm` 安全净距；
-   - **门禁 3 — 0.00mm 实测外框齐边贴合（`scx_builder.find_endpoint_gaps() == 0`）**：所有设备裁切框 `BOX_*` 必须按块内真实几何尺寸精确换算 `local_edge * sx / PLAN_S - 1.5mm`（支持非对称四向 `(lx, by, rx, ty)`，严禁拍脑袋多留 8–35mm 造成放大断缝）；`trim_polyline_endpoints()` 传 `margin=0.0` 与显式真实中心 `start_center`/`end_center`；P002 系统图全部接点按实测块边界与圆弦公式贴合、干线拐角端补足 `+W_WIRE/2`；
+6. **图层纯净、五门禁自动化几何验收（零交叉 + 零压设备 + 0.00mm 精确贴边 + 100% 工程覆盖 + 布局完整性）与底图细线宽**：
+   - 所有业务走线必须归属对应的 `SCX-布线-*` 专层（禁止画在 `0` 层），图框外禁止残留任何草稿线；严禁绕过通用引擎手写 `ezdxf` 假块或设 `FILEDIA = 0`；
+   - **门禁 1 — 零交叉（`scx_builder.find_ortho_crossings() == 0`）**：优先留空 `"routes": {}` 交给 `engine/scx_auto_router.py` 自动求解平面无交叉扇出、Prim MST KNX 手拉手及防折返双线蛇形灯链；
+   - **门禁 2 — 线段与非目标设备零重叠（`scx_builder.find_wire_device_overlaps() == 0`）**：**严禁任何导线压过、穿透或贴边擦过非终点设备符号**，走线必须与全部非终点设备外框保持 `>= 45–60mm` 安全净距；
+   - **门禁 3 — 0.00mm 实测外框齐边贴合（`scx_builder.find_endpoint_gaps() == 0`）**：所有设备裁切框 `BOX_*` 按 `scx_native_blocks.json` 实测局部边界精确换算 `local_edge * sx / PLAN_S - 1.5mm`（支持非对称四向 `(lx, by, rx, ty)`），`trim_polyline_endpoints()` 传 `margin=0.0` 与显式真实中心；
+   - **门禁 4 — 100% 工程覆盖率（`missing == 0`）**：强制校验 P005 每一只 DALI 射灯/格栅灯均在橙线 `<=25mm` 范围内（严禁静默漏灯）、P003 每一只面板/传感器/窗帘均可由 `SMART_BOX` 经 KNX 总线连通、每个 `K1..Kn` 检修口均在 P003/P004 获供、P006 每条吊顶灯带与吊灯均有独立回路；
+   - **门禁 5 — 布局完整性与自动排版（`layout_issues == 0`）**：全局校验强电箱/智能机箱/弱电箱及同页任意两设备**严禁坐标重叠**；P003–P008 户型自动居中缩放至安全区 `X∈[6600,23200], Y∈[800,18500]` 严禁撞压右侧标题栏或左侧图例；P001 按各图块实测宽度在导轨 `X∈[8050,17200]` 内自动 1–3 排换行；
    - **底图 PDF 细线宽与 Metal 渲染**：`SCX-底图-灰阶` 及底图块内全部实体写入 `0.05mm`（`370=5`、`LWDEFAULT=9`），确保 PDF 底图纤细不抢眼；Apple Silicon 上必须保持 **`METALMODE = 1`**（禁止设 `0` 导致缩放中文乱字）。
 
 ---

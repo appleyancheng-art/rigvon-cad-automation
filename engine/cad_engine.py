@@ -10,7 +10,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "autocad-mac-mcp"))
-import server  # noqa: E402
+server = None  # Lazy-loaded when RigvonCadSession starts (allows offline --preview-only without mcp)
+
+
+def _get_server():
+    global server
+    if server is None:
+        import server as _srv  # noqa: E402
+        server = _srv
+    return server
 
 DEFAULT_TEMPLATE = ROOT / "templates" / "rigvon_scx_standard.dwg"
 
@@ -23,6 +31,7 @@ class RigvonCadSession:
     """Manage a clean AutoCAD 2026 drawing session on the zero-defect Rigvon standard template."""
 
     def __init__(self, work_name: str | None = None, keep_focus: bool = True) -> None:
+        _get_server()
         if keep_focus:
             os.environ["ACMCP_KEEP_FOCUS"] = "1"
         ts = int(time.time())
@@ -122,7 +131,11 @@ class RigvonCadSession:
         lsp_path: Path,
         src_origin: tuple[float, float],
     ) -> int:
-        """Load a clean exported base LISP and wrap ALL its entities into ONE modular AutoCAD BLOCK centered at (0,0)!"""
+        """Load a clean exported base LISP and wrap ALL newly created entities into ONE modular AutoCAD BLOCK centered at (0,0)!
+
+        Double-protected: collects entities added to `_base_ss` AND walks `(entnext _prev_last)` after `(load ...)`,
+        so even bare `(entmake ...)` LSP files NEVER produce 0-entity blocks or leave ghost walls in Modelspace!
+        """
         lsp_s = str(lsp_path).replace("\\", "/")
         ox, oy = src_origin
         res = server.run_lisp(
@@ -130,8 +143,16 @@ class RigvonCadSession:
             (setvar "CMDECHO" 0)
             (setvar "OSMODE" 0)
             (setvar "EXPERT" 5)
+            (setq _prev_last (entlast))
             (setq _base_ss (ssadd))
             (load "{lsp_s}")
+            (if (or (not _base_ss) (= (sslength _base_ss) 0))
+              (progn
+                (setq _base_ss (ssadd))
+                (setq _cur (if _prev_last (entnext _prev_last) (entnext)))
+                (while _cur
+                  (ssadd _cur _base_ss)
+                  (setq _cur (entnext _cur)))))
             (setq _n (if _base_ss (sslength _base_ss) 0))
             (if (> _n 0)
               (command "_.-BLOCK" {_lsp_str(block_name)} (list {ox} {oy} 0.0) _base_ss ""))

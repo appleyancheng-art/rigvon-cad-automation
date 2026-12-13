@@ -4,6 +4,22 @@
 
 ---
 
+## [v3.3.1] - 2026-12-13
+
+- **每次使用前自动核对云端仓库版本并原地更新（`setup.sh --check-update`）**：
+  - `setup.sh` 新增 `--check-update` 启动前自检模式：自动 `git fetch origin` 对比本地与云端版本号/提交（支持 8 秒超时断网降级不阻塞离线工作）；若云端有更新且本机工作区干净，自动执行 `git pull --ff-only` 与跨客户端 Skill 同步，并提示 Agent 重读最新 `SKILL.md` 与图鉴后再开始画图；若研发仓本地有未提交改动则安全跳过不覆盖；
+  - `SKILL.md` 与分发 `AGENTS.md` / `README.md` 将 `bash "<REPO_DIR>/setup.sh" --check-update` 列为第 0 步强制红线。
+- **47 块合一母版升级（新增 3 款常用 DIN 导轨模块）**：
+  - `engine/scx_custom_symbols.py` 参照实机产品外观矢量自绘并入库 3 个标准导轨块：`SCX_MOD_ABB_DALI`（ABB `DG/S 2.64.1.1` 4P 双通道 DALI-2 网关，带标志性红条与 A/B 端子）、`SCX_MOD_HDL_GWASC`（HDL `M/GWASC.1` 2P 纤薄 KNX/LAN/双485 网关）、`SCX_MOD_ZHONGHONG_VRF`（中虹 6P `KNX VRF` 中央空调温控器，含状态屏与多针端子排）；
+  - 重烤 `templates/rigvon_scx_standard.dwg` 为 **47 块零缺陷母版**，同步更新 `templates/scx_native_blocks.json` 与 5×9 全满图鉴 `scx_symbol_catalog.png`。
+- **窗帘电机贴窗帘盒左/右端墙角 + 直线灯带物理端点硬吸附与防共线压红线**：
+  - `SKILL.md` / `drawing-rules.md` 写入窗帘电机硬规范：严禁放窗户正中，必须按方案遮阳图紧凑落位于窗帘盒左端（`rot=pi`）或右端（`rot=0`）贴侧墙角；
+  - `scx_project_runner.py` 新增 `_resolve_led_start_pt()` 强制所有非闭合直线灯带的 `RVV 3*0.75` 三芯回路线与起端天蓝圆点落于物理端头（`p1`/`p2`），杜绝接在线段中间；
+  - `scx_auto_router.py` 的 `auto_route_p006_loops()` 新增 `_led_collinear_overlap_len()` 直线灯带共线惩罚，三芯线全部垂直切入灯带端头、彻底不压红线。
+- **Mac AutoCAD 外来 DWG 弹窗自动放行 + 系统图与 P009 细节抛光**：
+  - `autocad-mac-mcp/server.py` 升级 `_dialog()` 同时识别 `AXDialog` 与顶层 `AXStandardWindow` 模态窗，打开天正/浩辰/中望等非 Autodesk DWG 弹出「打开 - 外来 DWG 文件」时自动点击「继续打开 DWG 文件」；
+  - `scx_project_runner.py` 的 P002 支持 `dual_ch_single_dali_module`（单台双通道 DALI 网关同时引出两路 DALI 总线）、`dr_relay_count=0`（面板继电器开闭灯自适应文案）与长型号字高适配；P009 移除与原生 `CAT6_LINE` 线型重叠的冗余中点文字并自动隐藏 `0` 数量无线监控图注。
+
 ## [v3.3] - 2026-12-13
 
 - **全套 1/2/3/4/6/8 键正方形 KNX 智能面板重绘 + 44 块母版升级**：

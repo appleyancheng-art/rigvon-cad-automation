@@ -58,6 +58,11 @@ SAFE_DIALOGS = {
     "未找到参照": "忽略未解决的参照文件",
     "未解析的参照": "忽略未解决的参照文件",
     "Unresolved Reference": "Ignore unresolved reference files",
+    # Non-Autodesk / third-party Chinese CAD (TArch / ZWCAD / GstarCAD) Foreign DWG alert window
+    "外来 DWG 文件": "继续打开 DWG 文件",
+    "此 DWG 文件不是使用 Autodesk": "继续打开 DWG 文件",
+    "Foreign DWG": "Continue opening DWG file",
+    "not developed or licensed by Autodesk": "Continue opening DWG file",
 }
 
 
@@ -111,7 +116,14 @@ def _clear_safe_dialogs() -> dict | None:
         hit = next((b for k, b in SAFE_DIALOGS.items() if k in d["text"] and b in d["buttons"]), None)
         if not hit:
             return d
-        _osa(f'tell application "System Events" to tell process "AutoCAD" to click button "{hit}" of window 1')
+        wname = (d.get("window") or "").replace("\\", "\\\\").replace('"', '\\"')
+        if wname:
+            _osa(
+                f'tell application "System Events" to tell process "AutoCAD" to '
+                f'click button "{hit}" of (first window whose name is "{wname}")'
+            )
+        else:
+            _osa(f'tell application "System Events" to tell process "AutoCAD" to click button "{hit}" of window 1')
         time.sleep(1.5)
     return _dialog()
 
@@ -592,24 +604,32 @@ def autocad_kml_import(kml_path: str, layer: str, dx: float = 0, dy: float = 0, 
 
 
 def _dialog() -> dict | None:
-    """Return {'text':..., 'buttons':[...]} for a real modal alert in AutoCAD, or None.
+    """Return {'window':..., 'text':..., 'buttons':[...]} for a real modal alert in AutoCAD, or None.
 
-    Ignores macOS 15/26/27 floating screen-sharing indicator pills ('WindowSharingSessionButton')
-    which otherwise cause false-positive modal dialog timeouts on Macs with screen recording/sharing active.
+    Detects BOTH standard AXDialog/AXSystemDialog sheets AND top-level AutoCAD modal alert windows
+    (such as '打开 - 外来 DWG 文件' / 'Open - Foreign DWG File', which AutoCAD 2026 presents as an
+    AXStandardWindow rather than AXDialog). Ignores macOS 15/26/27 floating screen-sharing indicator
+    pills ('WindowSharingSessionButton').
     """
     try:
         r = _osa('tell application "System Events" to tell process "AutoCAD"',
                  'if (count of windows) is 0 then return ""',
                  'repeat with w in windows',
                  '  try',
-                 '    if subrole of w is in {"AXDialog", "AXSystemDialog"} then',
+                 '    set sr to subrole of w',
+                 '    set wn to name of w',
+                 '    set is_modal to (sr is in {"AXDialog", "AXSystemDialog"})',
+                 '    if not is_modal then',
+                 '      if (wn contains "外来 DWG") or (wn contains "Foreign DWG") or (wn contains "安全问题") or (wn contains "Security Concern") or (wn contains "代理信息") or (wn contains "Proxy Information") or (wn contains "不支持的对象") or (wn contains "Unsupported Objects") or (wn contains "未找到") or (wn contains "未解析") then set is_modal to true',
+                 '    end if',
+                 '    if is_modal then',
                  '      set bs to name of every button of w',
                  '      if (count of bs) > 0 then',
                  '        set ts to value of every static text of w',
                  '        set AppleScript\'s text item delimiters to ","',
                  '        set bstr to (bs as text)',
                  '        set tstr to (ts as text)',
-                 '        if bstr is not "WindowSharingSessionButton" then return bstr & "||" & tstr',
+                 '        if bstr is not "WindowSharingSessionButton" then return wn & "||" & bstr & "||" & tstr',
                  '      end if',
                  '    end if',
                  '  end try',
@@ -619,11 +639,16 @@ def _dialog() -> dict | None:
         return None
     if "||" not in r:
         return None
-    b, t = r.split("||", 1)
+    parts = r.split("||", 2)
+    if len(parts) == 3:
+        wn, b, t = parts
+    else:
+        wn, b, t = "", parts[0], parts[1]
     buttons = [x.strip() for x in b.split(",") if x.strip() and x.strip() != "WindowSharingSessionButton"]
     if not buttons:
         return None
-    return {"buttons": buttons, "text": t.strip()}
+    full_text = f"{wn.strip()} {t.strip()}".strip()
+    return {"window": wn.strip(), "buttons": buttons, "text": full_text}
 
 
 @mcp.tool()
@@ -636,10 +661,16 @@ def autocad_dialog(press: str = "") -> str:
     if press:
         if press not in d["buttons"]:
             raise ValueError(f"button {press!r} not in {d['buttons']}")
+        wname = (d.get("window") or "").replace("\\", "\\\\").replace('"', '\\"')
+        click_line = (
+            f'tell application "System Events" to tell process "AutoCAD" to click button "{press}" of (first window whose name is "{wname}")'
+            if wname
+            else f'tell application "System Events" to tell process "AutoCAD" to click button "{press}" of window 1'
+        )
         _osa(
             f'tell application id "{BUNDLE}" to activate',
             "delay 0.25",
-            f'tell application "System Events" to tell process "AutoCAD" to click button "{press}" of window 1',
+            click_line,
         )
         time.sleep(1)
         return f"pressed {press}; was: {d['text']}"

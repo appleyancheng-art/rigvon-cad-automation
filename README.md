@@ -1,8 +1,8 @@
 # 睿光智能 CAD 施工对接图自动化（内部标准分发版）
 
-> **当前标准版本**：**沈晨笑标准版 v3.3** ｜ **最近更新日期**：**`2026-12-13`** ｜ **完整变更**：[CHANGELOG.md](CHANGELOG.md)
+> **当前标准版本**：**沈晨笑标准版 v3.3.1** ｜ **最近更新日期**：**`2026-12-13`** ｜ **完整变更**：[CHANGELOG.md](CHANGELOG.md)
 
-一套开箱即用的 **Mac 版 AutoCAD（2024/2025/2026）+ AutoLISP MCP + 44 块合一母版 + 全自动零交叉布线引擎 + 六门禁质检**，支持 **Codex、Antigravity、Claude Code、Cursor、豆包/Trae 等任意 AI 助手**按睿光智能「沈晨笑标准版」规范全自动生成可编辑施工对接图（`.dwg` + 带书签合并 ISO A3 `.pdf`）。
+一套开箱即用的 **Mac 版 AutoCAD（2024/2025/2026）+ AutoLISP MCP + 47 块合一母版 + 全自动零交叉布线引擎 + 六门禁质检 + 启动自动云端版本同步**，支持 **Codex、Antigravity、Claude Code、Cursor、豆包/Trae 等任意 AI 助手**按睿光智能「沈晨笑标准版」规范全自动生成可编辑施工对接图（`.dwg` + 带书签合并 ISO A3 `.pdf`）。
 
 ---
 
@@ -10,7 +10,8 @@
 
 | 更新日期 | 版本 | 主要更新内容 |
 | :--- | :---: | :--- |
-| **`2026-12-13`** | **`v3.3`** | **全套 1/2/3/4/6/8 键正方形 KNX 面板重绘 + 面板 0.0 mm 贴墙吸附 + 缺省图标先询问后自绘协议**：按 86 型金属边框产品风格统一重绘 `SCX_KNX_PANEL_1/2/3/4/6/8`（全系 `120×120` 正方形）并升级 44 块母版与图鉴；P002/P003 图例与布点全系支持 1–8 键；`extract_orig_dwg.py` 导出 `wall_segments` + `scx_project_runner.py` 新增 `_snap_panels_to_walls()` 实现面板 0.0 mm 紧贴室内墙面防浮空防骑墙；Skill 写入高阶模型缺省图标「先询问、后按风格矢量自绘」规范 |
+| **`2026-12-13`** | **`v3.3.1`** | **启动自动核对云端版本更新 + 47 块母版升级 + 窗帘贴墙角 & 直线灯带端点硬吸附 + 外来 DWG 弹窗放行**：`setup.sh --check-update` 每次画图前自动对比云端 GitHub 版本，有新版自动原地拉取并同步 Skill；新增 `ABB DG/S 2.64.1.1`、`HDL M/GWASC.1`、`中虹 KNX VRF` 三款导轨模块升级至 47 块母版与 5×9 图鉴；确立窗帘电机贴窗帘盒左/右端墙角规范；直线灯带自动强制物理端头（`p1`/`p2`）接线且三芯线防共线压红线；MCP 补全 Mac AutoCAD 顶层「打开 - 外来 DWG 文件」弹窗自动审批，优化 P002 双通道 DALI 与 P009 网线标注 |
+| **2026-12-13** | **v3.3** | **全套 1/2/3/4/6/8 键正方形 KNX 面板重绘 + 面板 0.0 mm 贴墙吸附 + 缺省图标先询问后自绘协议**：按 86 型金属边框产品风格统一重绘 `SCX_KNX_PANEL_1/2/3/4/6/8`（全系 `120×120` 正方形）并升级 44 块母版与图鉴；P002/P003 图例与布点全系支持 1–8 键；`extract_orig_dwg.py` 导出 `wall_segments` + `scx_project_runner.py` 新增 `_snap_panels_to_walls()` 实现面板 0.0 mm 紧贴室内墙面防浮空防骑墙；Skill 写入高阶模型缺省图标「先询问、后按风格矢量自绘」规范 |
 | **2026-12-13** | **v3.2** | **全量落地 60 射灯外测 15 项升级（#01–#15）**：`cad_engine.py` 多行 staged `.lsp` 写盘（1000+ 图元 3s 告别 120s 超时）；`orig_center` 自动从 `meta_json` 回退 + 实机 **Gate 6（`EXTMIN/EXTMAX`）** 杜绝底图漂移；非均匀精确端口网格 + 末端波折拉直（`0` 波折）+ 方位角单调星型扇出 + 短回路优先多侧溢出 + 拦截单线 180° 自重叠；P007 补齐 `K` 检修口与天蓝回路；P008 改灰阶底图防撞黄并支持防跨墙标注；P002 省略 `4键面板×0`；`extract_orig_dwg.py` 新增 `--crop-walls`/`--exclude-layers` 与 `IMAGE/OLE2FRAME` 捕获；新增 **`--keep-orig-icons` 保留原图图标模式**、**P009 全屋网络与监控弱电布线专页**、`--no-pdf` 与 `setup.sh` 自动刷新旧 MCP 路径 |
 | **2026-12-13** | **v3.1** | **全面吸收外部两台 Mac（Codex + 豆包）实战复盘**：新增全自动零交叉避障正交布线器 `engine/scx_auto_router.py`（50 射灯 0.12s 自动出图）；升级为五门禁硬质检；修复 `extract_orig_dwg.py` 空底图；P001 真实宽度自动 1–3 排换行；P003–P008 自动居中缩放；MCP 忽略屏幕共享浮标并自动批准天正/外部参照弹窗；全命令强制 `--python ">=3.11"` |
 | **2026-12-12** | **v3.0.1** | 补全跨 Agent 防重复克隆、强制永久目录 `~/rigvon-cad-automation`、一键原地更新（`git pull --ff-only && ./setup.sh`）及豆包终端直跑免卡原生 MCP 指引 |
@@ -36,7 +37,7 @@ cd ~/rigvon-cad-automation && chmod +x setup.sh && ./setup.sh
 ```
 
 `./setup.sh` 会自动完成：
-1. 将 `rigvon-cad-drawing` Skill（含强约束 5 步剧本 + 39 块可视化图鉴）同步至本机 Antigravity（`~/.gemini/config/skills/`）、Codex（`~/.codex/skills/`）、通用 Agent / 豆包（`~/.agents/skills/`）、Claude Code 与 Cursor；
+1. 将 `rigvon-cad-drawing` Skill（含强约束执行剧本、启动自动查新 + 47 块可视化图鉴）同步至本机 Antigravity（`~/.gemini/config/skills/`）、Codex（`~/.codex/skills/`）、通用 Agent / 豆包（`~/.agents/skills/`）、Claude Code 与 Cursor；
 2. 校验 `uv` 与 Python 依赖，自动检测本机 AutoCAD 2024/2025/2026 版本；
 3. 自动将 8 种自定义线型写入本机 AutoCAD `acadiso.lin`（保留 `.rigvon_bak` 备份）；
 4. 自动向 `~/.codex/config.toml` 追加 `[mcp_servers.autocad]`（保留 `.rigvon_bak` 备份）并输出 Antigravity MCP 配置片段；

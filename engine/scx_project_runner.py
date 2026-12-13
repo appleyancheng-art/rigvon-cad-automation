@@ -583,6 +583,30 @@ def compute_all_routes(ctx: ScxProjectContext) -> dict:
         )
         p5_pairs = auto_route_p005_lighting(ctx.ac_hatches, ctx.box_hatch, dali_fix, offset_dist=75.0)
 
+    def _resolve_led_start_pt(st: dict) -> tuple[float, float]:
+        """Linear LED strips MUST be powered at a physical endpoint (p1 or p2), never mid-strip!"""
+        p1 = tuple(map(float, st["p1"]))
+        p2 = tuple(map(float, st["p2"]))
+        is_rect = str(st.get("kind", "LINE")).upper() == "RECT"
+        if is_rect or st.get("allow_mid_tap"):
+            if st.get("start_pt"):
+                return tuple(map(float, st["start_pt"]))
+            corners = [p1, (p2[0], p1[1]), p2, (p1[0], p2[1])]
+            hk = st.get("hatch")
+            ref_pts = [ctx.ac_hatches[hk]] if (hk and hk in ctx.ac_hatches) else list(ctx.ac_hatches.values())
+            return min(corners, key=lambda c: min(math.hypot(c[0] - k[0], c[1] - k[1]) for k in ref_pts))
+        # Straight LINE LED strip: strictly snap to physical endpoint p1 or p2!
+        if st.get("start_pt"):
+            hint = tuple(map(float, st["start_pt"]))
+            d1 = math.hypot(p1[0] - hint[0], p1[1] - hint[1])
+            d2 = math.hypot(p2[0] - hint[0], p2[1] - hint[1])
+            return p1 if d1 <= d2 else p2
+        hk = st.get("hatch")
+        ref_pts = [ctx.ac_hatches[hk]] if (hk and hk in ctx.ac_hatches) else list(ctx.ac_hatches.values())
+        d1 = min(math.hypot(p1[0] - k[0], p1[1] - k[1]) for k in ref_pts)
+        d2 = min(math.hypot(p2[0] - k[0], p2[1] - k[1]) for k in ref_pts)
+        return p1 if d1 <= d2 else p2
+
     # --- P006 Ceiling LED & Chandelier Independent Sky-Blue Loops ---
     if routes_cfg.get("p006_loops"):
         p6_loops = []
@@ -593,13 +617,15 @@ def compute_all_routes(ctx: ScxProjectContext) -> dict:
             p6_loops.append((f"L{idx}_{kname}", raw[0], tr))
     else:
         starts: list[tuple[str, tuple[float, float], str | None]] = []
+        p6_strip_lines: list[tuple[tuple[float, float], tuple[float, float]]] = []
         for idx, st in enumerate(ctx.raw.get("leds_ceiling", [])):
-            sp = tuple(map(float, st.get("start_pt", st["p1"])))
-            starts.append((f"LED{idx}", sp, st.get("hatch")))
+            starts.append((f"LED{idx}", _resolve_led_start_pt(st), st.get("hatch")))
+            if str(st.get("kind", "LINE")).upper() != "RECT":
+                p6_strip_lines.append((tuple(map(float, st["p1"])), tuple(map(float, st["p2"]))))
         for idx, ch in enumerate(ctx.raw.get("chandeliers", [])):
             cpt, ch_hatch = _parse_chandelier(ch)
             starts.append((f"CH{idx}", cpt, ch_hatch))
-        p6_loops = auto_route_p006_loops(ctx.ac_hatches, ctx.box_hatch, starts, clearance=40.0)
+        p6_loops = auto_route_p006_loops(ctx.ac_hatches, ctx.box_hatch, starts, clearance=40.0, strip_lines=p6_strip_lines)
 
     # --- P007 Woodwork LED Independent Sky-Blue Loops (#09) ---
     p7_loops: list[tuple[str, tuple[float, float], list[tuple[float, float]]]] = []
@@ -612,17 +638,12 @@ def compute_all_routes(ctx: ScxProjectContext) -> dict:
                 p7_loops.append((f"WL{idx}_{kname}", raw[0], tr))
         else:
             w_starts: list[tuple[str, tuple[float, float], str | None]] = []
+            p7_strip_lines: list[tuple[tuple[float, float], tuple[float, float]]] = []
             for idx, st in enumerate(ctx.raw.get("leds_wood", [])):
-                if st.get("start_pt"):
-                    sp = tuple(map(float, st["start_pt"]))
-                else:
-                    p1 = tuple(map(float, st["p1"]))
-                    p2 = tuple(map(float, st["p2"]))
-                    d1 = min(math.hypot(p1[0] - k[0], p1[1] - k[1]) for k in ctx.ac_hatches.values())
-                    d2 = min(math.hypot(p2[0] - k[0], p2[1] - k[1]) for k in ctx.ac_hatches.values())
-                    sp = p1 if d1 <= d2 else p2
-                w_starts.append((f"WLED{idx}", sp, st.get("hatch")))
-            p7_loops = auto_route_p006_loops(ctx.ac_hatches, ctx.box_hatch, w_starts, clearance=40.0)
+                w_starts.append((f"WLED{idx}", _resolve_led_start_pt(st), st.get("hatch")))
+                if str(st.get("kind", "LINE")).upper() != "RECT":
+                    p7_strip_lines.append((tuple(map(float, st["p1"])), tuple(map(float, st["p2"]))))
+            p7_loops = auto_route_p006_loops(ctx.ac_hatches, ctx.box_hatch, w_starts, clearance=40.0, strip_lines=p7_strip_lines)
 
     # --- P009 Network & Security Balanced 3-Side CAT6 Fanout (#15) ---
     p9_cat6: list[tuple[str, list[tuple[float, float]]]] = []
@@ -1112,6 +1133,9 @@ def draw_p002_standard(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext) 
     b.add_mtext("SCX-图例与文字", ox + 13550.0, 12850.0, f"空调检修口({k_range})", height=165.0, attach=2, color=1)
 
     # Box 1: Dynamic DALI-2 loads (omit any 0-count circles cleanly!)
+    dual_ch_single_dali = bool(sys_cfg.get("dual_ch_single_dali_module", False))
+    dali1_x = 9350.0 if dual_ch_single_dali else 9850.0
+    dali2_x = 10250.0 if dual_ch_single_dali else 11800.0
     box1_items: list[str] = []
     if n_s75: box1_items.append(f"75射灯\\P({n_s75}只)")
     if n_s55: box1_items.append(f"55射灯\\P({n_s55}只)")
@@ -1128,8 +1152,8 @@ def draw_p002_standard(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext) 
     b.add_lwpoly("SCX-图例与文字", [(ox + 13915.0, 13750.0), (ox + b1_last + 9.0, 13750.0)], color=1, const_width=W_WIRE)
     b.add_mtext("SCX-图例与文字", ox + 14820.0, 14420.0, "BV 1*1.5 零", height=160.0, attach=5, color=5)
     b.add_mtext("SCX-图例与文字", ox + 14820.0, 13450.0, "BV 1*1.5 火", height=160.0, attach=5, color=1)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 9850.0, 6250.0), (ox + 9850.0, 13200.0), (ox + b1_last + 95.0 + 9.0, 13200.0)], color=7, const_width=W_WIRE)
-    b.add_mtext("SCX-图例与文字", ox + 9450.0, 11400.0, "DALI总线1\\PRVVP 2*0.75屏蔽线", height=180.0, attach=6, color=170)
+    b.add_lwpoly("SCX-图例与文字", [(ox + dali1_x, 6250.0), (ox + dali1_x, 13200.0), (ox + b1_last + 95.0 + 9.0, 13200.0)], color=7, const_width=W_WIRE)
+    b.add_mtext("SCX-图例与文字", ox + dali1_x - 360.0, 11400.0, "DALI总线1\\PRVVP 2*0.75屏蔽线", height=180.0, attach=6, color=170)
 
     cy1, r_cir = 14880.0, 340.0
     y_ch95 = cy1 - math.sqrt(r_cir**2 - 95.0**2)
@@ -1140,30 +1164,44 @@ def draw_p002_standard(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext) 
         b.add_lwpoly("SCX-图例与文字", [(ox + fx, cy1 - r_cir), (ox + fx, 13750.0)], color=1, const_width=W_WIRE)
         b.add_lwpoly("SCX-图例与文字", [(ox + fx + 95.0, y_ch95), (ox + fx + 95.0, 13200.0)], color=7, const_width=W_WIRE)
 
-    # Box 2: Dynamic Woodwork LED + DR Switching Relay (omit 0-count woodwork circle!)
+    # Box 2: Dynamic Woodwork/Wall LED + DR Switching Relay OR Panel-Relay Switched Loads
     b.add_lwpoly("SCX-图例与文字", [(ox + 15700.0, 8850.0), (ox + 22950.0, 8850.0), (ox + 22950.0, 12150.0), (ox + 15700.0, 12150.0)], closed=True, color=3, const_width=W_WIRE)
-    b2_hdr = f"木作柜体调光灯带（驱动×{n_w_drv}）& 雷特DR开闭模块（×{n_dr}）" if n_w_drv > 0 else f"普通开关吊灯/壁灯 & 雷特DR开闭模块（×{n_dr}）"
+    if n_dr > 0:
+        b2_hdr = f"木作柜体调光灯带（驱动×{n_w_drv}）& 雷特DR开闭模块（×{n_dr}）" if n_w_drv > 0 else f"普通开关吊灯/壁灯 & 雷特DR开闭模块（×{n_dr}）"
+    else:
+        b2_hdr = f"立面/木作调光灯带（驱动×{n_w_drv}）& 面板继电器开闭灯具（×{max(1, n_ch)}）" if n_w_drv > 0 else f"普通开闭灯具（×{max(1, n_ch)}，面板内置继电器控）"
     b.add_mtext("SCX-图例与文字", ox + 15900.0, 11880.0, b2_hdr, height=175.0, attach=1, color=3, bold=True)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 11800.0, 6250.0), (ox + 11800.0, 9350.0), (ox + 21869.0, 9350.0)], color=7, const_width=W_WIRE)
-    b.add_mtext("SCX-图例与文字", ox + 12050.0, 8950.0, "DALI总线2\\PRVVP 2*0.75屏蔽线", height=175.0, attach=1, color=170)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 11500.0, 14100.0), (ox + 11500.0, 10150.0), (ox + 21669.0, 10150.0)], color=5, const_width=W_WIRE)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 11100.0, 13750.0), (ox + 11100.0, 9850.0), (ox + 21759.0, 9850.0)], color=1, const_width=W_WIRE)
     cy2 = 10950.0
     y_ch90 = cy2 - math.sqrt(r_cir**2 - 90.0**2)
     b2_circles = []
     if n_w_drv > 0:
-        b2_circles.append((17100.0, f"木作灯带\\P({n_w_drv}只驱)"))
-    b2_circles.append((19400.0 if n_w_drv > 0 else 18250.0, f"普通吊灯\\P({max(1, n_ch)}盏/DR)"))
-    for fx, lbl in b2_circles:
+        b2_circles.append((17300.0, f"立面/木作灯带\\P({n_w_drv}只驱)", True))
+    if n_dr > 0:
+        b2_circles.append((19550.0 if n_w_drv > 0 else 18250.0, f"普通吊灯\\P({max(1, n_ch)}盏/DR)", True))
+        b2_dali_end, b2_n_end, b2_l_end = 21869.0, 21669.0, 21759.0
+    else:
+        b2_circles.append((20400.0 if n_w_drv > 0 else 19325.0, f"普通开闭灯\\P({max(1, n_ch)}盏/面板控)", False))
+        last_dali_x = max((fx for fx, _, use_d in b2_circles if use_d), default=b2_circles[-1][0])
+        last_all_x = b2_circles[-1][0]
+        b2_dali_end = last_dali_x + 99.0
+        b2_n_end = last_all_x - 81.0
+        b2_l_end = last_all_x + 9.0
+    b.add_lwpoly("SCX-图例与文字", [(ox + dali2_x, 6250.0), (ox + dali2_x, 9350.0), (ox + b2_dali_end, 9350.0)], color=7, const_width=W_WIRE)
+    b.add_mtext("SCX-图例与文字", ox + dali2_x + 250.0, 8950.0, "DALI总线2\\PRVVP 2*0.75屏蔽线", height=175.0, attach=1, color=170)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 11500.0, 14100.0), (ox + 11500.0, 10150.0), (ox + b2_n_end, 10150.0)], color=5, const_width=W_WIRE)
+    b.add_lwpoly("SCX-图例与文字", [(ox + 11100.0, 13750.0), (ox + 11100.0, 9850.0), (ox + b2_l_end, 9850.0)], color=1, const_width=W_WIRE)
+    for fx, lbl, use_dali in b2_circles:
         b.add_circle("SCX-图例与文字", ox + fx, cy2, r_cir, color=1)
-        b.add_mtext("SCX-图例与文字", ox + fx, cy2, lbl, height=130.0, attach=5, color=1)
+        b.add_mtext("SCX-图例与文字", ox + fx, cy2, lbl, height=126.0, attach=5, color=1)
         b.add_lwpoly("SCX-图例与文字", [(ox + fx - 90.0, y_ch90), (ox + fx - 90.0, 10150.0)], color=5, const_width=W_WIRE)
         b.add_lwpoly("SCX-图例与文字", [(ox + fx, cy2 - r_cir), (ox + fx, 9850.0)], color=1, const_width=W_WIRE)
-        b.add_lwpoly("SCX-图例与文字", [(ox + fx + 90.0, y_ch90), (ox + fx + 90.0, 9350.0)], color=7, const_width=W_WIRE)
-    b.place_block("SCX_MOD_DR_RELAY", ox + 21750.0, 10850.0, sx=16.0, layer="SCX-设备-智能点位")
-    b.add_lwpoly("SCX-图例与文字", [(ox + 21660.0, 10410.0), (ox + 21660.0, 10150.0)], color=5, const_width=W_WIRE)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 21750.0, 10410.0), (ox + 21750.0, 9850.0)], color=1, const_width=W_WIRE)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 21860.0, 10410.0), (ox + 21860.0, 9350.0)], color=7, const_width=W_WIRE)
+        if use_dali:
+            b.add_lwpoly("SCX-图例与文字", [(ox + fx + 90.0, y_ch90), (ox + fx + 90.0, 9350.0)], color=7, const_width=W_WIRE)
+    if n_dr > 0:
+        b.place_block("SCX_MOD_DR_RELAY", ox + 21750.0, 10850.0, sx=16.0, layer="SCX-设备-智能点位")
+        b.add_lwpoly("SCX-图例与文字", [(ox + 21660.0, 10410.0), (ox + 21660.0, 10150.0)], color=5, const_width=W_WIRE)
+        b.add_lwpoly("SCX-图例与文字", [(ox + 21750.0, 10410.0), (ox + 21750.0, 9850.0)], color=1, const_width=W_WIRE)
+        b.add_lwpoly("SCX-图例与文字", [(ox + 21860.0, 10410.0), (ox + 21860.0, 9350.0)], color=7, const_width=W_WIRE)
 
     # Bottom-left Green Box: Smart Cabinet Modules
     b.add_lwpoly("SCX-图例与文字", [(ox + 4950.0, 4650.0), (ox + 14950.0, 4650.0), (ox + 14950.0, 6750.0), (ox + 4950.0, 6750.0)], closed=True, color=3, const_width=W_WIRE)
@@ -1177,7 +1215,7 @@ def draw_p002_standard(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext) 
     m_xs = [5950.0, 7850.0, 9800.0, 11750.0, 13750.0]
     for mx, mlbl in zip(m_xs, mods):
         b.add_lwpoly("SCX-图例与文字", [(ox + mx - 780.0, 4920.0), (ox + mx + 780.0, 4920.0), (ox + mx + 780.0, 6250.0), (ox + mx - 780.0, 6250.0)], closed=True, color=3, const_width=14.0)
-        b.add_mtext("SCX-图例与文字", ox + mx, 5600.0, mlbl, height=150.0, attach=5, color=7, bold=True)
+        b.add_mtext("SCX-图例与文字", ox + mx, 5600.0, mlbl, height=130.0, attach=5, color=7, bold=True)
 
     b.add_lwpoly("SCX-图例与文字", [(ox + 5350.0, 12773.0), (ox + 5350.0, 7200.0), (ox + 13559.0, 7200.0)], color=5, const_width=W_WIRE)
     b.add_lwpoly("SCX-图例与文字", [(ox + 5750.0, 12773.0), (ox + 5750.0, 6950.0), (ox + 13959.0, 6950.0)], color=1, const_width=W_WIRE)
@@ -1422,7 +1460,7 @@ def main() -> None:
     sess.work_dwg.unlink(missing_ok=True)
     shutil.copy2(TPL_DWG, sess.work_dwg)
     os.chmod(sess.work_dwg, 0o644)
-    print("1. Opened 44-block master template:", server.autocad_target(str(sess.work_dwg)))
+    print("1. Opened 47-block master template:", server.autocad_target(str(sess.work_dwg)))
 
     stage_lin = STAGES / "rigvon_scx.lin"
     shutil.copy2(LIN_FILE, stage_lin)
@@ -1447,7 +1485,7 @@ def main() -> None:
           (entmod _se))))
     (foreach _lt '("CAT6_LINE" "BVR2X4_LINE" "BV2X1.5_LINE" "RVV2X1.5_LINE" "KNX_LINE" "LED_LINE" "EIB" "RVVSP2X1_5_LONG")
       (command "_.-LINETYPE" "_L" _lt "{lin_s}" ""))
-    (if (not (tblsearch "BLOCK" "SCX_KNX_PANEL_1")) (load "{str(cblk_lsp).replace(chr(92), '/')}"))
+    (if (or (not (tblsearch "BLOCK" "SCX_KNX_PANEL_1")) (not (tblsearch "BLOCK" "SCX_MOD_ABB_DALI"))) (load "{str(cblk_lsp).replace(chr(92), '/')}"))
     (if (tblsearch "LAYER" "SCX-底图-灰阶") (command "_.-LAYER" "_LW" "0.05" "SCX-底图-灰阶" ""))
     (setvar "LWDEFAULT" 9)
     (setvar "LTSCALE" 10.0)
@@ -1542,6 +1580,8 @@ def main() -> None:
                 item["y"] = round(16000.0 - li * l3_step, 1)
                 leg3.append(item)
             b.draw_left_legend(ox, 0.0, leg3, icon_cx=1450.0, text_x=2200.0, text_h=200.0)
+            if ctx.raw.get("p003_note"):
+                b.add_mtext("SCX-图例与文字", ox + 880.0, 1450.0, str(ctx.raw["p003_note"]), height=160.0, width=5400.0, attach=1, color=7)
             for wp in routes["p3_cat6"]:
                 b.add_lwpoly("SCX-布线-DALI通讯线", ctx.pts(ox, wp), color=150, ltype="CAT6_LINE", ltscale=1.6, const_width=20.0)
             for _, wp in routes["p3_dali"]:
@@ -1613,7 +1653,8 @@ def main() -> None:
             _place_base(ox, "ceil", show_rooms=False)
             leg6 = [{"kind": "block", "block": "SCX_AC_HATCH", "scale": 1.65, "y": 5850.0, "label": f"空调检修口（{k_range} 驱动位）"}]
             if ctx.raw.get("chandeliers"):
-                leg6.append({"kind": "block", "block": "SCX_CHANDELIER", "scale": 1.05, "y": 4450.0, "label": f"普通吊灯（{len(ctx.raw['chandeliers'])}盏，DR开闭）"})
+                ch_tag = "DR开闭" if int(ctx.raw.get("system_diagram", {}).get("dr_relay_count", 1)) > 0 else "面板控"
+                leg6.append({"kind": "block", "block": "SCX_CHANDELIER", "scale": 1.05, "y": 4450.0, "label": f"普通开闭灯（{len(ctx.raw['chandeliers'])}盏，{ch_tag}）"})
             leg6.extend([
                 {"kind": "wire", "layer": "SCX-灯带-吊顶与木作", "color": 1, "ltype": "LED_LINE", "ltscale": 1.60, "width": 0.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 3100.0, "label": "高位/中位/低位灯带 LED"},
                 {"kind": "wire", "layer": "SCX-布线-灯带回路线", "color": 140, "ltype": "Continuous", "ltscale": 0.30, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 1900.0, "label": "灯带/吊灯回路线 RVV 3*0.75"},
@@ -1700,21 +1741,25 @@ def main() -> None:
                 leg_net.append({"kind": "block", "block": "SCX_WEAK_BOX", "scale": 1.65, "y": 9800.0, "label": "弱电机柜（路由器/PoE交换机）"})
             if net_cfg.get("include_smart_box", True):
                 leg_net.append({"kind": "block", "block": "SCX_SMART_BOX", "scale": 1.05, "y": 8400.0, "label": "智能机箱（接入1路CAT6）"})
+            hl_parts = []
+            if n_ap: hl_parts.append(f"AP×{n_ap}")
+            if n_poe: hl_parts.append(f"PoE×{n_poe}")
+            if n_wcam: hl_parts.append(f"无线×{n_wcam}")
+            hl_summary = " / ".join(hl_parts) or "网络监控"
             leg_net.extend([
                 {"kind": "wire", "layer": "SCX-布线-DALI通讯线", "color": 150, "ltype": "CAT6_LINE", "ltscale": 1.60, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 6800.0, "label": f"CAT6 六类网线（共{len(routes.get('p9_cat6', []))}路一对一放射）"},
-                {"kind": "wire", "layer": "SCX-灯带-吊顶与木作", "color": 1, "ltype": "Continuous", "ltscale": 1.00, "width": 16.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 5400.0, "label": f"网络/监控高亮圈（AP×{n_ap} / PoE×{n_poe} / 无线×{n_wcam}）"},
+                {"kind": "wire", "layer": "SCX-灯带-吊顶与木作", "color": 1, "ltype": "Continuous", "ltscale": 1.00, "width": 16.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 5400.0, "label": f"网络/监控高亮圈（{hl_summary}）"},
             ])
             b.draw_left_legend(ox, 0.0, leg_net, icon_cx=1450.0, text_x=2200.0, text_h=200.0)
-            b.add_mtext(
-                "SCX-图例与文字", ox + 880.0, 3950.0,
-                "注：吸顶AP与室外PoE监控由弱电机柜一对一拉CAT6六类网线；室内无线监控仅预留220V电源，不拉网线。",
-                height=180.0, width=5400.0, attach=1, color=7,
+            p9_note = (
+                "注：吸顶AP与室外PoE监控由弱电机柜一对一拉CAT6六类网线；室内无线监控仅预留220V电源，不拉网线。"
+                if n_wcam > 0
+                else "注：吸顶AP（近空调检修口）与室外PoE监控/门铃均由弱电机柜一对一放射敷设CAT6六类网线。"
             )
+            b.add_mtext("SCX-图例与文字", ox + 880.0, 3950.0, p9_note, height=180.0, width=5400.0, attach=1, color=7)
             for _, wp in routes.get("p9_cat6", []):
                 wpts = ctx.pts(ox, wp)
                 b.add_lwpoly("SCX-布线-DALI通讯线", wpts, color=150, ltype="CAT6_LINE", ltscale=1.6, const_width=20.0)
-                mx, my, mrot = _longest_seg_mid(wpts)
-                b.add_mtext("SCX-图例与文字", mx, my + (120.0 if mrot < 0.5 else 0.0), "CAT6 六类网线", height=105.0, attach=5, color=150, rot=mrot)
             if not ctx.keep_orig_icons:
                 if ctx.weak_box:
                     b.place_block("SCX_WEAK_BOX", *ctx.pt(ox, *ctx.weak_box), sx=0.88, rot=ctx.weak_rot, layer="SCX-设备-智能点位")

@@ -1,9 +1,9 @@
 ---
 name: rigvon-cad-drawing
-description: 按照“睿光智能”绘图规范（沈晨笑标准版 v3.3）在 Mac 版 AutoCAD 2024/2025/2026 中自动生成可编辑 CAD 施工对接图（DWG + ISO A3 PDF）。当用户要求绘制或修改睿光智能 KNX/DALI/灯光/窗帘/电箱/网络监控/插座/施工对接图、使用睿光 CAD 模板出图、保留原图图标叠布线、或批量生成模块排布图/系统图/平面布线图时必须使用本技能，并严格走 44 块母版（含 1/2/3/4/6/8 键正方形面板）、面板 0mm 贴墙吸附、缺省图标先询问后按风格矢量自绘、非均匀精确网格零波折布线器与六门禁硬质检。
+description: 按照“睿光智能”绘图规范（沈晨笑标准版 v3.3.1）在 Mac 版 AutoCAD 2024/2025/2026 中自动生成可编辑 CAD 施工对接图（DWG + ISO A3 PDF）。当用户要求绘制或修改睿光智能 KNX/DALI/灯光/窗帘/电箱/网络监控/插座/施工对接图、使用睿光 CAD 模板出图、保留原图图标叠布线、或批量生成模块排布图/系统图/平面布线图时必须使用本技能，并严格走 47 块母版（含 1/2/3/4/6/8 键正方形面板与 ABB/HDL/中虹导轨模块）、面板 0mm 贴墙吸附、窗帘电机贴窗帘盒左/右端墙角、缺省图标先询问后按风格矢量自绘、非均匀精确网格零波折布线器与六门禁硬质检。
 ---
 
-# 睿光智能 CAD 施工对接图 Skill（沈晨笑标准版 v3.3 — 通用分发生产版）
+# 睿光智能 CAD 施工对接图 Skill（沈晨笑标准版 v3.3.1 — 通用分发生产版）
 
 > **更新日期**：`2026-12-13` ｜ **仓库根目录**：`<REPO_DIR>`（由 `./setup.sh` 自动绑定本机路径）
 
@@ -13,21 +13,23 @@ description: 按照“睿光智能”绘图规范（沈晨笑标准版 v3.3）�
 
 无论你是 **Codex、Antigravity、Claude Code、Cursor 还是豆包/Trae 等助手**，接到安装、更新或画图任务时，以下规则为绝对红线：
 
-0. **先查后装、严禁重复克隆、终端直跑、强制 Python 3.11+**：
+0. **启动前自动核对云端版本（有新版先更新）、严禁重复克隆、终端直跑、强制 Python 3.11+**：
+   - **每次画图/修改图纸前必做云端版本核对（v3.3.1 铁律）**：在开始第 1 步勘察前，**必须先运行** `bash "<REPO_DIR>/setup.sh" --check-update` 自动对比本地与云端 GitHub 仓库（`origin/main`）版本；若发现云端有更新且工作区干净，自动原地拉取（`git pull --ff-only`）并同步本机 Skill，**更新后重新读取最新 `SKILL.md` 与 `scx_symbol_catalog.png` 再开始画图**（若离线或开发仓有未提交改动则安全跳过不破坏工作区）。
    - **日常画图直接用本机已装好的 `<REPO_DIR>`**：只要你已经读到本 `SKILL.md`，说明本机已经安装完毕！**严禁**再次 `git clone` 新副本，**严禁**克隆进 `~/Doubao/chats/...` 或 `/tmp/...` 等临时对话目录（新电脑首次安装必须固定克隆到 `~/rigvon-cad-automation`）。
-   - **版本更新必须原地升级**：进入已有 `<REPO_DIR>` 执行 `git pull --ff-only && ./setup.sh`（v3.2 的 `setup.sh` 会自动更新 `~/.codex/config.toml` 的旧路径与 `--python ">=3.11"`），并核对 `CHANGELOG.md` 最新日期。
+   - **手工全量原地升级**：如需强制刷新线型与 MCP 配置，进入已有 `<REPO_DIR>` 执行 `git pull --ff-only && ./setup.sh` 并核对 `CHANGELOG.md` 最新日期。
    - **豆包等无原生 MCP 配置文件的客户端可直接终端出图**：核心 5 步脚本通过命令行直接驱动 AutoCAD，无需等待客户端手动配好对话内原生 MCP。
    - **所有 `uv run` 必须显式带 `--python ">=3.11"`**：防止在默认 Python 3.9.6 的新 Mac 上解析 `mcp>=1.2` 失败。
 1. **严禁手搓画图、严禁绕过引擎自写 `ezdxf` / `AcCoreConsole` 重绘母版块；缺省图标须「先询问、后按风格矢量自绘」**：
    - **绝对禁止**在空白图或客户原始 `.dwg` 里直接用 `LINE`/`CIRCLE`/`RECTANGLE`、`autocad_draw` 或自写 `ezdxf` 脚本手画图框、标题栏、图例或已内置的母版图块！
-   - 必须基于内置 **44 块** 的母版 `<REPO_DIR>/templates/rigvon_scx_standard.dwg`（含全新 `1/2/3/4/6/8` 键统一 `120×120` 正方形 86 型金属边框面板 `SCX_KNX_PANEL_1/2/3/4/6/8`），通过统一引擎 `<REPO_DIR>/engine/scx_project_runner.py` 生成全套图纸（若客户要求保留原图自带图标，加 `--keep-orig-icons` 参数）。
-   - **新设备 / 缺省图标「先询问、后按风格矢量自绘」协议（面向 Antigravity / Codex 等高阶模型）**：当客户方案中出现当前 44 块母版图鉴（`scx_symbol_catalog.png` / `scx_native_blocks.json`）尚未收录的新产品、新型面板或新模块时：
+   - 必须基于内置 **47 块** 的母版 `<REPO_DIR>/templates/rigvon_scx_standard.dwg`（含全新 `1/2/3/4/6/8` 键统一 `120×120` 正方形 86 型金属边框面板 `SCX_KNX_PANEL_1/2/3/4/6/8` 及 `ABB DG/S 2.64.1.1`、`HDL M/GWASC.1`、`中虹 KNX VRF` 导轨模块），通过统一引擎 `<REPO_DIR>/engine/scx_project_runner.py` 生成全套图纸（若客户要求保留原图自带图标，加 `--keep-orig-icons` 参数）。
+   - **新设备 / 缺省图标「先询问、后按风格矢量自绘」协议（面向 Antigravity / Codex 等高阶模型）**：当客户方案中出现当前 47 块母版图鉴（`scx_symbol_catalog.png` / `scx_native_blocks.json`）尚未收录的新产品、新型面板或新模块时：
      1. **严禁**拿无关旧图标凑合、默默省略，或未经同意擅自造新样式；
      2. **必须先主动询问用户**：“当前图块库暂未收录 `<设备名/型号>`，是否需要我按照沈晨笑标准版矢量风格为您现场绘制原生 CAD 图块并纳入本次图纸？”；
      3. **用户确认需要后**，严格按照本库风格（1:1 真实毫米比例、原点 `(0,0,0)` 居中、外框与细部层级分明、对应标准 ACI 色系、正方形 86 型面板保持 1:1 正方形外观）在 `engine/scx_custom_symbols.py`（或项目自定义 `.lsp`）中编写标准 AutoCAD 原生 `BLOCK` 定义并补齐 `trim_body`，无缝接入六门禁与实机出图！
 2. **严禁盲猜坐标、严禁漏查非标准对象（`IMAGE / OLE2FRAME / SPLINE`），智能面板必须 0.0 mm 严格紧贴墙面**：
    - 拿到客户原始装修 `.dwg` 后，**必须先运行 `engine/extract_orig_dwg.py`**（可加 `--crop-walls` 自动裁掉客户 35m 外图框、`--exclude-layers` 剥离旧图标层、`--keep-orig-icons` 量测原图标真实外框），自动导出 `wall_segments` 墙体线段表。
    - **面板 0.0 mm 紧贴墙面铁律（Wall-Flush Snap）**：所有壁装智能面板（1/2/3/4/6/8 键）**严禁浮空偏离墙面或骑在墙体中心线上**！在 `project_spec.json` 的 `panels[]` 中必须填写精确墙面基准（`"wall_x": <墙内面X>, "wall_side": "W"|"E"` 或 `"wall_y": <墙内面Y>, "wall_side": "S"|"N"`，或 `"snap_to_wall": true`），由引擎按实际 `plan_scale` 自动将面板背面外框 `0.00 mm` 严丝合缝紧贴所在房间的室内墙面或柜体立面。
+   - **窗帘电机贴窗帘盒左/右端墙角铁律**：所有开合帘/卷帘/升降帘电机**严禁摆放在窗户正中央或房间空白处**！必须对照方案遮阳点位图（优先贴近预留插座与侧墙），将电机头紧凑落位在窗帘盒**左侧或右侧墙角端**（靠左端侧墙时 `rot = pi`、靠右端侧墙时 `rot = 0.0`，双轨两电机紧贴窗洞边线并排落于窗帘盒内，中心距约 `170–190mm`）。
    - 读图核对 `plan_grid.png` / `ceil_grid.png` 及 `<name>_candidates.json`（含 `inserts`、`circle_lights` 和 **`other_objects`**，杜绝室外 PoE 监控等 `IMAGE`/`OLE2FRAME` 图标静默丢失！）。
 3. **布线默认留空 `"routes": {}` 交给内置非均匀精确网格自动布线器**：
    - v3.2 内置 `<REPO_DIR>/engine/scx_auto_router.py`（精确端口坐标注入非均匀网格 + 末端波折拉直 + 方位角单调星型扇出 + 短回路优先多侧溢出 + P005 零 180° 自重叠双线蛇形 + P009 三面均衡 CAT6 网络布线），60 射灯 10 页全套图纸可在 `<0.3s` 内自动算出 **0 交叉、0 波折** 路径；**禁止**浪费时间手写多轮 `refine_routes*.py` 猜坐标！
@@ -41,9 +43,9 @@ description: 按照“睿光智能”绘图规范（沈晨笑标准版 v3.3）�
 
 ## 核心资产位置（全自包含、零外部缓存依赖）
 
-- **44 块合一零缺陷空白母版**（永久烘焙 24 原生块 + 20 自定义块含 1/2/3/4/6/8 键正方形面板、13 个 `SCX-*` 图层、8 种线型）：`<REPO_DIR>/templates/rigvon_scx_standard.dwg`
-- **44 图块实测精确尺寸元数据**：`<REPO_DIR>/templates/scx_native_blocks.json`
-- **44 图块 + 8 线型可视化图鉴（开始画图前必看）**：`<REPO_DIR>/skill/rigvon-cad-drawing/references/scx_symbol_catalog.png`
+- **47 块合一零缺陷空白母版**（永久烘焙 24 原生块 + 23 自定义块含 1/2/3/4/6/8 键正方形面板与 ABB/HDL/中虹模块、13 个 `SCX-*` 图层、8 种线型）：`<REPO_DIR>/templates/rigvon_scx_standard.dwg`
+- **47 图块实测精确尺寸元数据**：`<REPO_DIR>/templates/scx_native_blocks.json`
+- **47 图块 + 8 线型可视化图鉴（开始画图前必看）**：`<REPO_DIR>/skill/rigvon-cad-drawing/references/scx_symbol_catalog.png`
 - **8 种自定义带文字线型定义**：`<REPO_DIR>/templates/rigvon_scx.lin`
 - **5 个通用核心生产模块**：
   - 原图勘察与 0.05mm 细底图提取器（含 `--crop-walls` / `--exclude-layers` / `--keep-orig-icons` / 远程基点块归窗 / `IMAGE & OLE2FRAME` 捕获）：`<REPO_DIR>/engine/extract_orig_dwg.py`
@@ -57,7 +59,15 @@ description: 按照“睿光智能”绘图规范（沈晨笑标准版 v3.3）�
 
 ---
 
-## 强制 5 步标准执行流程（任意新客户项目）
+## 强制执行流程（任意新客户项目）
+
+### 第 0 步：自动核对云端版本（有新版本先更新）
+每次启动新画图或改图任务时，先执行一键云端版本核对与安全原地更新：
+```bash
+bash "<REPO_DIR>/setup.sh" --check-update
+```
+- 若输出 `[UPDATED]`，说明云端已发布新版并自动同步至本机 Skill，**立刻重新读取最新 `SKILL.md` 与 `scx_symbol_catalog.png`** 后再进入第 1 步；
+- 若输出 `[OK]`（已是最新）或离线 `[WARN]`，直接进入第 1 步。
 
 ### 第 1 步：看标准图鉴 + 勘察客户原始 `.dwg`
 先读图查看 `<REPO_DIR>/skill/rigvon-cad-drawing/references/scx_symbol_catalog.png` 与 `<REPO_DIR>/examples/project_spec.example.json`，再运行原图勘察：
@@ -101,7 +111,7 @@ uv run --python ">=3.11" --with "mcp>=1.2,<2" --with pyproj --with pymupdf --wit
 
 ---
 
-## 标准图纸体系一览（沈晨笑标准版 v3.3）
+## 标准图纸体系一览（沈晨笑标准版 v3.3.1）
 
 | 图号 | 图纸名称 | 底图 | 核心标准要点（详见 `references/drawing-rules.md`） |
 | :--- | :--- | :--- | :--- |
@@ -111,8 +121,8 @@ uv run --python ">=3.11" --with "mcp>=1.2,<2" --with pyproj --with pymupdf --wit
 | **P003** | KNX设备布线图 | 0.05mm 灰阶平面 | 自动居中；1/2/3/4/6/8 键统一正方形面板且背面 **0.0 mm 紧贴室内墙面**（不骑墙不浮空）；图例按实际键数动态排布；方位角单调 DALI 放射；非均匀精确网格零波折 KNX 手拉手；CAT6 直线入机箱 |
 | **P004** | 照明电源布线图 | 0.05mm 灰阶平面 | 强电箱按嵌墙旋转；`BVR 2*4` 与方位角单调 `BV 2*2.5` 一对一平行放射，净距 `>=50mm` |
 | **P005** | 灯具布线图 | 0.05mm 灰阶天花 | 仅接 DALI 调光灯具（排除吊灯）；首灯对齐出箱 + `<=44mm` 倾斜行平滑 + 真 Offset 75mm 双线，零交叉零 180° 自重叠 100% 覆盖 |
-| **P006** | 吊顶灯带布线图 | 0.05mm 灰阶天花 | 吊顶灯带 + 独立开关吊灯（支持 `{"pt":..,"hatch":"K4"}`）；短回路优先、单口 8+ 路多侧溢出不穿心，天蓝 `ACI 140` + 实心圆点 |
-| **P007** | 木作灯带布线图 | 0.05mm 灰阶平面 | 红虚线 `LED_LINE` + 默认补齐 `K1..Kn` 检修口、`SCX_LED_START_DOT` 与天蓝色 `RVV 3*0.75` 无交叉回路（可配 `wood_loops: false` 关闭） |
+| **P006** | 吊顶灯带布线图 | 0.05mm 灰阶天花 | 吊顶灯带 + 独立开关吊灯（支持 `{"pt":..,"hatch":"K4"}`）；**直线灯带的三芯回路线与起点圆点强制落于灯带一侧物理端点（`p1`/`p2`），严禁接在线段中间**；短回路优先、单口多侧溢出不穿心，天蓝 `ACI 140` + 实心圆点 |
+| **P007** | 木作灯带布线图 | 0.05mm 灰阶平面 | 红虚线 `LED_LINE` + 默认补齐 `K1..Kn` 检修口、`SCX_LED_START_DOT` 与天蓝色 `RVV 3*0.75` 无交叉回路（所有直线灯带强制端点接线，可配 `wood_loops: false` 关闭） |
 | **P008** | 灯具定位图 | 0.05mm 灰阶天花 | 统一灰阶底图绝不染亮黄；自动生成**不跨实墙**且 `<350mm` 文字错层的黄色定位尺寸（ACI `44`） |
 | **P009** | 网络与监控弱电布线图（按需） | 0.05mm 灰阶平面 | 配 `"network"` 自动生成：吸顶 AP/室外 PoE 监控/智能机箱由弱电箱**三面均衡**拉 `CAT6` + 标注；室内无线监控仅标 `预留220V电源`；全点位加红圈高亮（`r=480mm`） |
 | **P009/P010** | 插座布置图（按需） | 0.05mm 灰阶平面 | 配 `"sockets"` 按需生成（与网络图同在时顺延为 `P010`） |

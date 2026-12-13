@@ -1004,11 +1004,38 @@ def auto_route_p005_lighting(
     return pairs
 
 
+def _led_collinear_overlap_len(
+    poly: list[tuple[float, float]],
+    strip_lines: list[tuple[tuple[float, float], tuple[float, float]]],
+) -> float:
+    """Measure total mm where a wire polyline runs collinearly on top of any linear LED strip."""
+    if not strip_lines or len(poly) < 2:
+        return 0.0
+    total = 0.0
+    for (ax, ay), (bx, by) in zip(poly, poly[1:]):
+        if abs(ay - by) < 1.5:  # horizontal wire segment
+            x0, x1 = min(ax, bx), max(ax, bx)
+            for (sx1, sy1), (sx2, sy2) in strip_lines:
+                if abs(sy1 - sy2) < 2.0 and abs(ay - sy1) < 25.0:
+                    ov = min(x1, max(sx1, sx2)) - max(x0, min(sx1, sx2))
+                    if ov > 35.0:
+                        total += ov
+        elif abs(ax - bx) < 1.5:  # vertical wire segment
+            y0, y1 = min(ay, by), max(ay, by)
+            for (sx1, sy1), (sx2, sy2) in strip_lines:
+                if abs(sx1 - sx2) < 2.0 and abs(ax - sx1) < 25.0:
+                    ov = min(y1, max(sy1, sy2)) - max(y0, min(sy1, sy2))
+                    if ov > 35.0:
+                        total += ov
+    return total
+
+
 def auto_route_p006_loops(
     ac_hatches: dict[str, tuple[float, float]],
     hatch_box: tuple[float, ...],
     loop_starts: list[tuple[str, tuple[float, float], str | None]],
     clearance: float = 40.0,
+    strip_lines: list[tuple[tuple[float, float], tuple[float, float]]] | None = None,
 ) -> list[tuple[str, tuple[float, float], list[tuple[float, float]]]]:
     """Shortest-first, multi-side port-balanced, zero-dogleg independent loop router for P006 & P007 (#07/#09)."""
     if not loop_starts or not ac_hatches:
@@ -1086,7 +1113,7 @@ def auto_route_p006_loops(
         )
 
         best_path = None
-        best_score = (9999, 1e18)
+        best_score = (9999, 9999, 1e18)
         for ts, toff in tries:
             cand = router.route(
                 f"START_{tag}", sp, (0.0, 0.0),
@@ -1097,11 +1124,12 @@ def auto_route_p006_loops(
             )
             xc = len(find_ortho_crossings(existing_named + [(tag, cand)]))
             ov = len(find_wire_device_overlaps([(tag, cand)], hatches_obs, clearance=12.0))
-            sc = (xc + ov, _poly_len(cand))
+            led_ov = 1 if (strip_lines and _led_collinear_overlap_len(cand, strip_lines) > 35.0) else 0
+            sc = (xc + ov, led_ov, _poly_len(cand))
             if sc < best_score:
                 best_score = sc
                 best_path = cand
-                if xc == 0 and ov == 0:
+                if xc == 0 and ov == 0 and led_ov == 0:
                     break
         assert best_path is not None
         router.reserve_path(best_path, halo=0)

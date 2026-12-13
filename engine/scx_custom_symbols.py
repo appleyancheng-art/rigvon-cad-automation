@@ -7,7 +7,11 @@ real-world millimeter DIN-rail / architectural proportions:
 
   DIN-Rail & Relay Modules (1:1 mm, H=90mm DIN standard):
     - SCX_MOD_HDL_KNX_PSU   (72 x 90 mm) : HDL M/P960.1 KNX Power Supply (960mA)
+    - SCX_MOD_MEANWELL_24V  (70 x 90 mm) : MEANWELL HDR-100-24N 24V/4.2A Aux Power
     - SCX_MOD_HDL_DALI      (72 x 90 mm) : HDL M/DALI.1.03C DALI Dimming Gateway
+    - SCX_MOD_ABB_DALI      (72 x 90 mm) : ABB DG/S 2.64.1.1 Dual-Ch DALI-2 Gateway (4P)
+    - SCX_MOD_HDL_GWASC     (36 x 90 mm) : HDL M/GWASC.1 KNX/LAN/Dual-RS485 Gateway (2P)
+    - SCX_MOD_ZHONGHONG_VRF (106 x 90 mm): Zhonghong KNX VRF Central AC Controller (6P)
     - SCX_MOD_YCZNWL_GW     (70 x 90 mm) : Ycznwl AI Converged KNX Gateway
     - SCX_MOD_DR_RELAY      (45 x 55 mm) : LTECH (雷特) DR Switching Relay Module
 
@@ -209,6 +213,123 @@ def build_all_custom_blocks_lisp() -> str:
         f.append(_mtext(18.0, ly, tag, 2.0, color=7))
     f.append(_circle(25.5, -10.5, 2.8, color=1))
     blocks.append(_wrap_block("SCX_MOD_HDL_DALI", f))
+
+    # 2B. SCX_MOD_ABB_DALI (72 x 90 mm — ABB DG/S 2.64.1.1 Dual-Channel DALI-2 Gateway, 4P DIN!)
+    # Matches ABB i-bus KNX physical design: bold ABB red upper stripe, top 4 DALI terminals (A/B),
+    # KNX/DALI 2x64 icon box, A/ON/B LEDs & override buttons, bottom L/N + KNX pluggable terminal.
+    f = _din_shell(72.0, 90.0, accent=1)
+    # Top 4 screw terminals for Channel A (DA+, DA-) & Channel B (DA+, DA-) + DALI oval logo
+    for tx, lbl in [(-27.0, "DA+"), (-19.0, "DA-"), (-11.0, "DA+"), (-3.0, "DA-")]:
+        f.append(_rect(tx - 3.4, 36.2, tx + 3.4, 43.2, color=8))
+        f.append(_circle(tx, 39.7, 1.9, color=170))
+        f.append(_line(tx - 1.3, 38.4, tx + 1.3, 41.0, color=7))
+        f.append(_mtext(tx, 29.8, lbl, 2.0, color=170))
+    f.append(_mtext(-23.0, 33.4, "A", 2.2, color=7, bold=True))
+    f.append(_mtext(-7.0, 33.4, "B", 2.2, color=7, bold=True))
+    f.append(_rect(8.5, 36.8, 31.5, 42.6, color=7))
+    f.append(_mtext(20.0, 39.7, "DALI-2", 2.6, color=170, bold=True))
+    # Signature ABB solid red top stripe across faceplate!
+    f.append(_solid(-34.0, 18.2, 34.0, 18.2, -34.0, 22.4, 34.0, 22.4, color=1))
+    f.append(_mtext(-24.5, 20.3, "ABB", 3.2, color=7, bold=True))
+    # Faceplate frame + model + KNX/DALI split schematic icon
+    f.append(_rect(-32.5, -19.5, 32.5, 17.5, color=8))
+    f.append(_mtext(-12.5, 13.5, "DG/S 2.64.1.1", 3.5, color=7, bold=True))
+    f.append(_rect(-28.0, -3.5, -4.0, 9.0, color=7))
+    f.append(_line(-28.0, -3.5, -4.0, 9.0, color=7))
+    f.append(_mtext(-21.5, 5.2, "KNX", 2.3, color=100, bold=True))
+    f.append(_mtext(-10.5, 0.2, "DALI", 2.3, color=170, bold=True))
+    f.append(_mtext(-16.0, -8.0, "2 x 64 ECG", 2.4, color=8))
+    f.append(_mtext(-16.0, -13.5, "ABB i-bus KNX", 2.4, color=7, bold=True))
+    # Right side: Ch A / ON / Ch B status LEDs + manual override buttons + white label recess
+    f.append(_mtext(6.0, 11.0, "A", 2.8, color=7, bold=True))
+    f.append(_circle(14.5, 11.0, 2.2, color=7))
+    f.append(_circle(23.5, 11.0, 1.5, color=2))
+    f.append(_circle(14.5, 4.0, 1.6, color=3))
+    f.append(_mtext(22.5, 4.0, "ON", 2.2, color=3, bold=True))
+    f.append(_mtext(6.0, -3.0, "B", 2.8, color=7, bold=True))
+    f.append(_circle(14.5, -3.0, 2.2, color=7))
+    f.append(_circle(23.5, -3.0, 1.5, color=2))
+    f.append(_rect(4.0, -17.5, 30.0, -9.0, color=7))
+    # Bottom AC input terminals (L, N) + bottom-right KNX bus pluggable connector
+    for tx, lbl, col in [(-24.0, "L", 1), (-14.0, "N", 5)]:
+        f.append(_rect(tx - 3.8, -43.2, tx + 3.8, -36.2, color=8))
+        f.append(_circle(tx, -39.7, 2.0, color=col))
+        f.append(_mtext(tx, -30.0, lbl, 2.4, color=col))
+    f.append(_mtext(-19.0, -26.0, "100-240VAC", 1.8, color=8))
+    f.append(_rect(10.0, -43.2, 28.0, -36.2, color=100))
+    f.append(_circle(14.8, -39.7, 1.8, color=1))
+    f.append(_circle(23.2, -39.7, 1.8, color=7))
+    f.append(_mtext(19.0, -30.0, "KNX", 2.4, color=100, bold=True))
+    blocks.append(_wrap_block("SCX_MOD_ABB_DALI", f))
+
+    # 2C. SCX_MOD_HDL_GWASC (36 x 90 mm — HDL M/GWASC.1 Slim 2P KNX/LAN/Dual-RS485 Gateway)
+    # Matches HDL product photo: 5 top RS485 screw terminals (B2/A2/COM/B1/A1), purple HDL header,
+    # 4 right status LEDs (KNX/LAN/485-1/485-2), micro-SD slot, bottom DC24V (Y/W) + KNX (R/B) plugs.
+    f = _din_shell(36.0, 90.0, accent=200)
+    # Top 5 RS485 terminals
+    for tx, lbl in [(-12.8, "B2"), (-6.4, "A2"), (0.0, "C"), (6.4, "B1"), (12.8, "A1")]:
+        f.append(_rect(tx - 2.6, 36.5, tx + 2.6, 42.8, color=8))
+        f.append(_circle(tx, 39.7, 1.5, color=7))
+        f.append(_mtext(tx, 30.2, lbl, 1.9, color=7))
+    # Front faceplate (narrow 2P)
+    f.append(_rect(-15.5, -19.5, 15.5, 20.5, color=8))
+    f.append(_mtext(-5.5, 13.5, "HDL", 4.2, color=200, bold=True))
+    f.append(_mtext(-2.0, 6.8, "M/GWASC.1", 2.4, color=7, bold=True))
+    # 4 vertical status LEDs on right edge
+    for ly, col, tag in [(13.5, 100, "KNX"), (8.5, 170, "LAN"), (3.5, 3, "485-1"), (-1.5, 3, "485-2")]:
+        f.append(_circle(12.0, ly, 1.2, color=col))
+        f.append(_mtext(6.0, ly, tag, 1.5, color=8))
+    # Micro-SD slot icon on lower-left + KNX badge on lower-right
+    f.append(_rect(-12.5, -14.5, -9.0, -3.5, color=7))
+    f.append(_rect(-6.5, -13.0, 0.5, -5.5, color=8))
+    f.append(_mtext(8.0, -14.0, "KNX", 2.4, color=100, bold=True))
+    # Bottom Prog button + DC24V (yellow/white) + KNX (red/black) pluggable connectors
+    f.append(_circle(0.0, -27.5, 1.6, color=1))
+    f.append(_mtext(-8.5, -31.8, "DC24V", 1.8, color=2))
+    f.append(_mtext(8.5, -31.8, "KNX", 1.8, color=100, bold=True))
+    f.append(_rect(-14.5, -43.2, -2.5, -36.0, color=2))
+    f.append(_circle(-11.5, -39.6, 1.5, color=7))
+    f.append(_circle(-5.5, -39.6, 1.5, color=2))
+    f.append(_rect(2.5, -43.2, 14.5, -36.0, color=100))
+    f.append(_circle(5.5, -39.6, 1.5, color=7))
+    f.append(_circle(11.5, -39.6, 1.5, color=1))
+    blocks.append(_wrap_block("SCX_MOD_HDL_GWASC", f))
+
+    # 2D. SCX_MOD_ZHONGHONG_VRF (106 x 90 mm — Zhonghong KNX VRF Central AC Controller, 6P DIN!)
+    # Matches Zhonghong DIN VRF gateway: top VRF/RS485 multi-pin terminal strip, left OLED display
+    # window, right 5 LEDs + 3 commissioning push buttons, bottom AC/DC power + KNX + VRF terminals.
+    f = _din_shell(106.0, 90.0, accent=140)
+    # Top multi-pin green communication terminals (X/Y VRF bus + RS485 + ETH)
+    for tx in range(-44, 46, 8):
+        f.append(_rect(tx - 3.2, 36.2, tx + 3.2, 43.2, color=100))
+        f.append(_circle(tx, 39.7, 1.6, color=7))
+    f.append(_mtext(-24.0, 30.0, "VRF BUS (X1/Y1  X2/Y2)", 2.3, color=100))
+    f.append(_mtext(26.0, 30.0, "RS485 / NET", 2.3, color=170))
+    # Front faceplate
+    f.append(_rect(-49.5, -19.5, 49.5, 20.5, color=8))
+    # Left OLED status display panel
+    f.append(_rect(-44.0, -7.5, -10.0, 14.5, color=140, cw=0.5))
+    f.append(_mtext(-27.0, 6.5, "VRF -> KNX", 3.2, color=140, bold=True))
+    f.append(_mtext(-27.0, -1.5, "ADDR: 01-64", 2.3, color=7))
+    f.append(_mtext(-27.0, -13.5, "ZHONGHONG 中虹", 3.0, color=7, bold=True))
+    # Right side: brand/model header, 5 LED indicators, 3 circular commissioning buttons
+    f.append(_mtext(20.0, 14.0, "KNX VRF 空调网关", 3.6, color=7, bold=True))
+    for lx, col, tag in [(0.0, 3, "PWR"), (10.0, 100, "KNX"), (20.0, 140, "VRF"), (30.0, 170, "TX"), (40.0, 1, "ERR")]:
+        f.append(_circle(lx, 5.5, 1.7, color=col))
+        f.append(_mtext(lx, 1.2, tag, 1.7, color=8))
+    for bx, tag in [(6.0, "SET"), (20.0, "UP"), (34.0, "DN")]:
+        f.append(_circle(bx, -8.5, 3.4, color=7))
+        f.append(_mtext(bx, -15.2, tag, 1.9, color=8))
+    # Bottom KNX terminal + DC24V/AC power + extended terminals
+    f.append(_rect(-45.0, -43.2, -27.0, -36.2, color=100))
+    f.append(_circle(-40.5, -39.7, 1.8, color=1))
+    f.append(_circle(-31.5, -39.7, 1.8, color=7))
+    f.append(_mtext(-36.0, -30.0, "KNX BUS", 2.3, color=100, bold=True))
+    for tx in range(-14, 46, 8):
+        f.append(_rect(tx - 3.2, -43.2, tx + 3.2, -36.2, color=8))
+        f.append(_circle(tx, -39.7, 1.6, color=7))
+    f.append(_mtext(16.0, -30.0, "DC 24V / AC 220V / DI-DO", 2.3, color=7))
+    blocks.append(_wrap_block("SCX_MOD_ZHONGHONG_VRF", f))
 
     # 3. SCX_MOD_YCZNWL_GW (70 x 90 mm — Ycznwl AI Converged Gateway)
     f = _din_shell(70.0, 90.0, accent=140)

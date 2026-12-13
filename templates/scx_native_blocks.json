@@ -1,12 +1,12 @@
 {
-  "edition": "沈晨笑标准版 (Shen Chenxiao Edition v3.3 — 44-Block All-in-One)",
+  "edition": "沈晨笑标准版 (Shen Chenxiao Edition v3.3.1 — 47-Block All-in-One)",
   "updated": "2026-12-13",
   "template_file": "templates/rigvon_scx_standard.dwg",
   "sheet_a3_size": [
     27181.9,
     19221.5
   ],
-  "block_count": 44,
+  "block_count": 47,
   "linetypes": [
     "CAT6_LINE",
     "BVR2X4_LINE",
@@ -591,6 +591,25 @@
       ],
       "source_block": "custom_scx_v3"
     },
+    "SCX_MOD_ABB_DALI": {
+      "anchor": "center",
+      "local_bbox": [
+        -36.0,
+        -45.0,
+        36.0,
+        45.0
+      ],
+      "width": 72.0,
+      "height": 90.0,
+      "p001_sx": 21.083916,
+      "trim_body": [
+        -36.0,
+        -45.0,
+        36.0,
+        45.0
+      ],
+      "source_block": "custom_scx_v3"
+    },
     "SCX_MOD_DALI_2CH": {
       "anchor": "center",
       "local_bbox": [
@@ -608,6 +627,44 @@
         45.0
       ],
       "source_block": "GVS-BTDG-02-64.1两通道DALI网关"
+    },
+    "SCX_MOD_HDL_GWASC": {
+      "anchor": "center",
+      "local_bbox": [
+        -18.0,
+        -45.0,
+        18.0,
+        45.0
+      ],
+      "width": 36.0,
+      "height": 90.0,
+      "p001_sx": 21.083916,
+      "trim_body": [
+        -18.0,
+        -45.0,
+        18.0,
+        45.0
+      ],
+      "source_block": "custom_scx_v3"
+    },
+    "SCX_MOD_ZHONGHONG_VRF": {
+      "anchor": "center",
+      "local_bbox": [
+        -53.0,
+        -45.0,
+        53.0,
+        45.0
+      ],
+      "width": 106.0,
+      "height": 90.0,
+      "p001_sx": 21.083916,
+      "trim_body": [
+        -53.0,
+        -45.0,
+        53.0,
+        45.0
+      ],
+      "source_block": "custom_scx_v3"
     },
     "SCX_MOD_YCZNWL_GW": {
       "anchor": "center",

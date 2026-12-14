@@ -4,6 +4,21 @@
 
 ---
 
+## [v3.3.2] - 2026-12-14
+
+- **团队共享图块库「AI 自绘新图块自动入库并同步云端」协议 + 49 块合一母版升级**：
+  - `engine/scx_custom_symbols.py` 按实物外观矢量自绘并入库 2 个新 DIN 导轨模块：`SCX_MOD_HUIFENG_K19`（惠风 `K19` 4P KNX 中央空调控制模块，含左侧 OLED 屏、右侧 `SYS/DEV/NET` 指示灯与 `SET/▲/▼` 三键及底部 `G1–Y | A B` 八端子）与 `SCX_MOD_THINKA`（`Thinka KNX-HKV1.2` 4P Apple HomeKit 网关，含三色点标、HomeKit 配对二维码区、红黑 KNX 端子与 DC 口）；
+  - 重烤 `templates/rigvon_scx_standard.dwg` 为 **49 块零缺陷母版**，同步更新 `templates/scx_native_blocks.json` 与 5×10 可视化图鉴 `scx_symbol_catalog.png`，并将 `scripts/bake_scx_template_v3.py` 随公开分发仓一并下发；
+  - `SKILL.md` / `drawing-rules.md` / `AGENTS.md` 写入团队共享红线：凡在任意项目中由 AI 经确认新绘并烘焙入母版的图块，项目收尾须严格脱敏核查（零客户文件）后同步回云端 GitHub 仓库，让其他同事下次启动 `setup.sh --check-update` 时直接自动获得，彻底免去重复绘制。
+- **RGBW 彩光五芯线 + 独立 220V 预留强电 + 动态多模块 P002 系统图**：
+  - `scx_project_runner.py` 的 `P006` 原生支持 `"cores": 5`（RGBW 彩光灯带自动以高亮洋红 ACI `200` 绘制五芯回路线 `RVV 5*1.0`、独立图例与防压检修口居中标注）；
+  - 新增 `aux_220v_devices`（支持 `iPad 上墙` / `HomePod 吸顶` 等独立 220V 设备：P003 仅示意点位并避让、不挂 KNX 总线；P004 由强电箱独立引出 220V 强电预留线并纳入五门禁 QA）；
+  - `P002` 系统图升级为动态 N 模块自动排布（支持 5/6/7 模块自适应宽度与双路 DALI 端口 0.00mm 自动对准，且 `n_dr==0 && n_ch==0` 时不再虚构普通开关灯，支持 `rgbw_led_drivers` 显示）。
+- **布线间距与 CAT6 清晰度加固 + 检修口极简分区规范**：
+  - `scx_project_runner.py` 将 P003 `CAT6` 六类网线与图例升级为高亮青色（ACI `4`、`ltscale=0.85`、`cw=30.0`），彻底解决黑底 CAD 下暗淡难辨的问题；
+  - `scx_auto_router.py` 的 `auto_route_star_planar()` 加大 `<=3` 路同侧出线间距至 `>=155mm` 并启用 `halo=1` 走线避让，消除平行 DALI 干线近距重合；
+  - `SKILL.md` / `drawing-rules.md` 明确 100–160㎡ 普通住宅检修口按东西/南北分区精简为 **2 个（`K1–K2`）**。
+
 ## [v3.3.1] - 2026-12-13
 
 - **每次使用前自动核对云端仓库版本并原地更新（`setup.sh --check-update`）**：

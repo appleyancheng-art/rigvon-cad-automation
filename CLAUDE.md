@@ -1,6 +1,6 @@
-# 睿光智能 CAD 施工对接图自动化（内部分发生产版 v3.3.1）
+# 睿光智能 CAD 施工对接图自动化（内部分发生产版 v3.3.2）
 
-> **更新日期**：`2026-12-13` ｜ **分发仓库**：`https://github.com/appleyancheng-art/rigvon-cad-automation`
+> **更新日期**：`2026-12-14` ｜ **分发仓库**：`https://github.com/appleyancheng-art/rigvon-cad-automation`
 
 本仓库是给同事电脑及所有 AI 编程助手（**Codex / Antigravity / Claude Code / Cursor / 豆包 / Trae**）直接安装的**纯净生产分发版**。
 
@@ -25,8 +25,8 @@
 
 ## 一、最高优先级出图红线（严禁违背）
 
-1. **必须先核对云端版本再读 Skill 与图鉴**：画任何图纸前，先执行 `./setup.sh --check-update` 确保为最新版本，再读取 `skill/rigvon-cad-drawing/SKILL.md`、`skill/rigvon-cad-drawing/references/drawing-rules.md` 与 `skill/rigvon-cad-drawing/references/scx_symbol_catalog.png`（47 个内置标准图块含 1/2/3/4/6/8 键正方形面板与 ABB/HDL/中虹导轨模块 + 8 种线型图鉴）。
-2. **严禁手搓画图、严禁绕过引擎用 `ezdxf` / `AcCoreConsole` 重绘母版块；缺省图标先询问后按风格自绘**：严禁在空白图或客户原图里手画图框、图例、标题栏或已内置母版块！必须走内置 47 块母版 `templates/rigvon_scx_standard.dwg` 与统一引擎 `engine/scx_project_runner.py`。若方案出现图块库暂未收录的新产品/新模块图标，须先询问用户是否需要按沈晨笑标准版矢量风格现场自绘，经确认后编写原生 `BLOCK` 纳入出图。
+1. **必须先核对云端版本再读 Skill 与图鉴**：画任何图纸前，先执行 `./setup.sh --check-update` 确保为最新版本，再读取 `skill/rigvon-cad-drawing/SKILL.md`、`skill/rigvon-cad-drawing/references/drawing-rules.md` 与 `skill/rigvon-cad-drawing/references/scx_symbol_catalog.png`（49 个内置标准图块含 1/2/3/4/6/8 键正方形面板与 ABB/HDL/中虹/惠风K19/Thinka 导轨模块 + 8 种线型图鉴）。
+2. **严禁手搓画图、严禁绕过引擎用 `ezdxf` / `AcCoreConsole` 重绘母版块；缺省图标先询问后自绘并同步云端**：严禁在空白图或客户原图里手画图框、图例、标题栏或已内置母版块！必须走内置 49 块母版 `templates/rigvon_scx_standard.dwg` 与统一引擎 `engine/scx_project_runner.py`。若方案出现图块库暂未收录的新产品/新模块图标，须先询问用户是否需要按沈晨笑标准版矢量风格现场自绘；经确认后写入 `engine/scx_custom_symbols.py` 并运行 `scripts/bake_scx_template_v3.py` 永久烘焙入母版与图鉴，**项目收尾时将新增通用图块（严禁含客户文件）同步回云端 GitHub 仓库**，方便全团队下次自动拉取复用。
 3. **强制流水线（云端查新 + 面板 0mm 贴墙 + 窗帘贴墙角 + 直线灯带端点硬吸附 + 内置 `<1s` 零交叉自动布线 + 六门禁硬质检）**：
    - 第 0 步：`bash ./setup.sh --check-update` 自动核对云端版本，有新版先原地同步再重读规范；
    - 第 1 步：`engine/extract_orig_dwg.py --inspect` 勘察客户原始 `.dwg` 的平面/天花区域；

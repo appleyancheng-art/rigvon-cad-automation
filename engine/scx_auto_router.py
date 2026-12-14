@@ -630,7 +630,7 @@ def auto_route_star_planar(
         ordered = _sort_by_azimuth(src_center, side, items)
         n = len(ordered)
         edge_span = (by + ty - 60.0) if side in ("E", "W") else (lx + rx - 60.0)
-        port_step = max(step + 10.0, 105.0) if n <= 3 else max(55.0, edge_span / max(1, n - 1))
+        port_step = max(step + 65.0, 155.0) if n <= 3 else max(75.0, edge_span / max(1, n - 1))
         span = min(edge_span, max(0.0, (n - 1) * port_step))
         for i, (k, kpt) in enumerate(ordered):
             off = (-0.5 * span + i * (span / max(1, n - 1))) if n > 1 else 0.0
@@ -668,7 +668,7 @@ def auto_route_star_planar(
                 if xc == 0 and ov == 0:
                     break
         assert best_path is not None
-        router.reserve_path(best_path, halo=0)
+        router.reserve_path(best_path, halo=1 if len(targets) <= 3 else 0)
         existing_named.append((k, best_path))
         results.append((k, best_path))
     return results

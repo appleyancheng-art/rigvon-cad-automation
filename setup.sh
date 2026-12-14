@@ -80,7 +80,7 @@ PY
   fi
 
   if [[ -f "$REPO_DIR/skill/rigvon-cad-drawing/references/scx_symbol_catalog.png" ]]; then
-    echo "   [OK] 47-block visual symbol catalog PNG present"
+    echo "   [OK] 49-block visual symbol catalog PNG present"
   else
     echo "   [WARN] Missing skill/rigvon-cad-drawing/references/scx_symbol_catalog.png"
   fi
@@ -96,7 +96,7 @@ PY
   echo "   [OK] Detected AutoCAD Bundle ID: $AUTOCAD_BUNDLE"
 
   if [[ -f "$REPO_DIR/engine/scx_project_runner.py" && -f "$REPO_DIR/engine/scx_auto_router.py" && -f "$REPO_DIR/examples/project_spec.example.json" ]]; then
-    echo "   Running offline v3.3.1 5-gate QA + Zero-Dogleg + P007/P009 smoke test on examples/project_spec.example.json ..."
+    echo "   Running offline v3.3.2 5-gate QA + Zero-Dogleg + P007/P009 smoke test on examples/project_spec.example.json ..."
     uv run --python ">=3.11" --with "mcp>=1.2,<2" --with pyproj --with pymupdf --with pillow python3 \
       "$REPO_DIR/engine/scx_project_runner.py" --spec "$REPO_DIR/examples/project_spec.example.json" --preview-only >/dev/null
     uv run --python ">=3.11" --with "mcp>=1.2,<2" --with pyproj --with pymupdf --with pillow python3 - "$REPO_DIR" <<'PY'
@@ -106,7 +106,7 @@ repo = Path(sys.argv[1])
 sys.path.insert(0, str(repo / "engine"))
 from scx_builder import find_ortho_crossings
 assert find_ortho_crossings([("S", [(0,0),(500,0),(500,20),(500,0),(100,0)])]), "Self-180 check failed"
-print("   [OK] Offline v3.3.1 QA & regression smoke test PASSED (0 cross / 0 self-180 / 0 overlap / 0 gap / 0 missing / 0 layout / 0 doglegs)")
+print("   [OK] Offline v3.3.2 QA & regression smoke test PASSED (0 cross / 0 self-180 / 0 overlap / 0 gap / 0 missing / 0 layout / 0 doglegs)")
 PY
   fi
 

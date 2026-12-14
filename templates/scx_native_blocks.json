@@ -1,12 +1,12 @@
 {
-  "edition": "沈晨笑标准版 (Shen Chenxiao Edition v3.3.1 — 47-Block All-in-One)",
-  "updated": "2026-12-13",
+  "edition": "沈晨笑标准版 (Shen Chenxiao Edition v3.3.2 — 49-Block All-in-One)",
+  "updated": "2026-12-14",
   "template_file": "templates/rigvon_scx_standard.dwg",
   "sheet_a3_size": [
     27181.9,
     19221.5
   ],
-  "block_count": 47,
+  "block_count": 49,
   "linetypes": [
     "CAT6_LINE",
     "BVR2X4_LINE",
@@ -662,6 +662,44 @@
         -53.0,
         -45.0,
         53.0,
+        45.0
+      ],
+      "source_block": "custom_scx_v3"
+    },
+    "SCX_MOD_HUIFENG_K19": {
+      "anchor": "center",
+      "local_bbox": [
+        -36.0,
+        -45.0,
+        36.0,
+        45.0
+      ],
+      "width": 72.0,
+      "height": 90.0,
+      "p001_sx": 21.083916,
+      "trim_body": [
+        -36.0,
+        -45.0,
+        36.0,
+        45.0
+      ],
+      "source_block": "custom_scx_v3"
+    },
+    "SCX_MOD_THINKA": {
+      "anchor": "center",
+      "local_bbox": [
+        -36.0,
+        -45.0,
+        36.0,
+        45.0
+      ],
+      "width": 72.0,
+      "height": 90.0,
+      "p001_sx": 21.083916,
+      "trim_body": [
+        -36.0,
+        -45.0,
+        36.0,
         45.0
       ],
       "source_block": "custom_scx_v3"

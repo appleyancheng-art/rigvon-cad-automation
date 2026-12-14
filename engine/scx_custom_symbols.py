@@ -12,6 +12,8 @@ real-world millimeter DIN-rail / architectural proportions:
     - SCX_MOD_ABB_DALI      (72 x 90 mm) : ABB DG/S 2.64.1.1 Dual-Ch DALI-2 Gateway (4P)
     - SCX_MOD_HDL_GWASC     (36 x 90 mm) : HDL M/GWASC.1 KNX/LAN/Dual-RS485 Gateway (2P)
     - SCX_MOD_ZHONGHONG_VRF (106 x 90 mm): Zhonghong KNX VRF Central AC Controller (6P)
+    - SCX_MOD_HUIFENG_K19   (72 x 90 mm) : Huifeng (惠风) K19 KNX Central AC Controller (4P)
+    - SCX_MOD_THINKA        (72 x 90 mm) : Thinka KNX-HKV1.2 HomeKit Gateway (4P)
     - SCX_MOD_YCZNWL_GW     (70 x 90 mm) : Ycznwl AI Converged KNX Gateway
     - SCX_MOD_DR_RELAY      (45 x 55 mm) : LTECH (雷特) DR Switching Relay Module
 
@@ -330,6 +332,101 @@ def build_all_custom_blocks_lisp() -> str:
         f.append(_circle(tx, -39.7, 1.6, color=7))
     f.append(_mtext(16.0, -30.0, "DC 24V / AC 220V / DI-DO", 2.3, color=7))
     blocks.append(_wrap_block("SCX_MOD_ZHONGHONG_VRF", f))
+
+    # 2E. SCX_MOD_HUIFENG_K19 (72 x 90 mm — Huifeng 惠风 K19 KNX Central AC Controller, 4P DIN!)
+    # Matches product photo: top POWER (+/- DC30V) terminals, left square OLED screen,
+    # right SYS/DEV/NET branched indicator tree + 3 SET/UP/DN buttons, bottom 8 screw terminals (G1..Y | A B).
+    f = _din_shell(72.0, 90.0, accent=140)
+    # Top brand tag + POWER (+/- DC30V) terminals
+    f.append(_mtext(-18.0, 39.2, "惠风 K19", 3.4, color=7, bold=True))
+    f.append(_mtext(-18.0, 30.2, "KNX VRF / AC", 2.1, color=140))
+    for tx, lbl, col in [(2.0, "+", 1), (10.0, "-", 7)]:
+        f.append(_rect(tx - 3.4, 36.2, tx + 3.4, 43.2, color=8))
+        f.append(_circle(tx, 39.7, 1.9, color=col))
+        f.append(_line(tx - 1.3, 38.4, tx + 1.3, 41.0, color=7))
+        f.append(_mtext(tx, 30.2, lbl, 2.5, color=col, bold=True))
+    f.append(_mtext(23.5, 40.8, "POWER", 2.2, color=7, bold=True))
+    f.append(_mtext(23.5, 36.8, "DC30V", 2.0, color=8))
+    # Front faceplate recess
+    f.append(_rect(-32.8, -20.2, 32.8, 20.5, color=8))
+    # Left square OLED display window (signature Huifeng K19 left dark square screen)
+    f.append(_rect(-30.5, -13.5, -6.5, 14.5, color=140, cw=0.8))
+    f.append(_rect(-28.6, -11.6, -8.4, 12.6, color=7, cw=0.35))
+    f.append(_mtext(-18.5, 6.4, "K19", 4.4, color=140, bold=True))
+    f.append(_mtext(-18.5, -0.8, "KNX AC", 2.7, color=7))
+    f.append(_mtext(-18.5, -7.2, "24.0℃", 2.5, color=3))
+    # Right-top branched LED indicator tree (SYS / DEV / NET)
+    f.append(_line(0.5, 18.2, 26.5, 18.2, color=8))
+    f.append(_line(13.5, 18.2, 13.5, 14.8, color=8))
+    f.append(_line(0.5, 18.2, 0.5, 14.8, color=8))
+    f.append(_line(26.5, 18.2, 26.5, 14.8, color=8))
+    for lx, col, tag in [(0.5, 3, "SYS"), (13.5, 140, "DEV"), (26.5, 170, "NET")]:
+        f.append(_mtext(lx, 12.3, tag, 2.0, color=7))
+        f.append(_circle(lx, 8.2, 1.4, color=col))
+    # Right-mid 3 rectangular push buttons (SET / UP / DN)
+    for bx, tag in [(0.5, "SET"), (13.5, "▲"), (26.5, "▼")]:
+        f.append(_mtext(bx, 3.0, tag, 2.0, color=7))
+        f.append(_rect(bx - 3.6, -10.5, bx + 3.6, 0.2, color=7, cw=0.4))
+        f.append(_rect(bx - 2.5, -9.4, bx + 2.5, -0.9, color=8))
+    f.append(_mtext(13.5, -15.8, "KNX 空调控制器", 2.3, color=8))
+    # Bottom 8 screw terminals: 空调 (G1 G2 F1 F2 X Y) | 通讯 (A B)
+    f.append(_mtext(-8.0, -26.8, "空调", 2.3, color=7, bold=True))
+    f.append(_mtext(24.0, -26.8, "通讯", 2.3, color=170, bold=True))
+    f.append(_line(16.0, -25.0, 16.0, -35.2, color=8))
+    for i_pin, lbl in enumerate(("G1", "G2", "F1", "F2", "X", "Y", "A", "B")):
+        tx = -28.0 + i_pin * 8.0
+        pcol = 100 if i_pin < 6 else 170
+        f.append(_rect(tx - 3.4, -43.2, tx + 3.4, -36.2, color=8))
+        f.append(_circle(tx, -39.7, 1.9, color=pcol))
+        f.append(_line(tx - 1.3, -41.0, tx + 1.3, -38.4, color=7))
+        f.append(_mtext(tx, -32.2, lbl, 2.0, color=pcol))
+    blocks.append(_wrap_block("SCX_MOD_HUIFENG_K19", f))
+
+    # 2F. SCX_MOD_THINKA (72 x 90 mm — Thinka KNX-HKV1.2 Apple HomeKit Gateway, 4P DIN!)
+    # Matches product photo: signature 3-dot THINKa wordmark, top-left green LED, HomeKit QR pairing badge,
+    # bottom-left red/black KNX pluggable bus + prog button, bottom-right DC power terminal.
+    f = _din_shell(72.0, 90.0, accent=30)
+    # Top RJ45 Ethernet port recess
+    f.append(_rect(-11.0, 36.2, 11.0, 43.2, color=170, cw=0.35))
+    f.append(_rect(-8.2, 37.8, 8.2, 41.8, color=8))
+    f.append(_mtext(0.0, 30.0, "LAN / IP", 2.3, color=170))
+    # Front faceplate
+    f.append(_rect(-32.5, -20.0, 32.5, 20.5, color=7, cw=0.5))
+    f.append(_rect(-30.5, -18.2, 30.5, 18.7, color=8))
+    # Left-top recessed button + green status LED
+    f.append(_circle(-24.2, 13.0, 2.2, color=8))
+    f.append(_circle(-24.2, 6.2, 2.1, color=3))
+    f.append(_circle(-24.2, 6.2, 0.9, color=3))
+    # Signature 3-dot colored Thinka badge + THINKa bold logo
+    for dx_dot, dcol in [(9.5, 1), (14.8, 30), (20.1, 170)]:
+        f.append(_circle(dx_dot, 15.2, 1.5, color=dcol))
+    f.append(_mtext(4.5, 9.2, "THINKa", 5.2, color=7, bold=True))
+    # Lower-left Apple HomeKit QR pairing code badge
+    f.append(_rect(-27.2, -15.8, -6.2, 1.8, color=7, cw=0.4))
+    f.append(_mtext(-16.7, -0.6, "6449-1203", 1.7, color=7))
+    # Three crisp QR corner finder squares + center pattern dots
+    for qx, qy in [(-25.2, -13.8), (-25.2, -7.8), (-13.2, -7.8)]:
+        f.append(_rect(qx, qy, qx + 4.4, qy + 4.4, color=7, cw=0.3))
+        f.append(_rect(qx + 1.4, qy + 1.4, qx + 3.0, qy + 3.0, color=7, cw=0.25))
+    for qx, qy in [(-18.5, -10.8), (-15.5, -10.8), (-18.5, -13.2), (-12.8, -13.2), (-10.0, -11.0)]:
+        f.append(_rect(qx, qy, qx + 1.6, qy + 1.6, color=8))
+    # Lower-right model info
+    f.append(_mtext(12.2, -0.8, "setup.thinka.eu", 2.2, color=140))
+    f.append(_mtext(12.2, -6.6, "KNX HKV1.2", 2.8, color=7, bold=True))
+    f.append(_mtext(12.2, -12.6, "Apple HomeKit", 2.2, color=30))
+    # Bottom-left KNX red/black pluggable terminal + prog. LED/button
+    f.append(_rect(-30.0, -43.2, -12.0, -36.0, color=100))
+    f.append(_circle(-25.5, -39.6, 1.8, color=1))
+    f.append(_circle(-16.5, -39.6, 1.8, color=7))
+    f.append(_mtext(-21.0, -30.0, "KNX BUS", 2.2, color=100, bold=True))
+    f.append(_circle(-3.0, -31.0, 1.7, color=1))
+    f.append(_mtext(-3.0, -26.8, "prog.", 1.7, color=8))
+    # Bottom-right DC power barrel jack (- C +)
+    f.append(_rect(12.0, -43.2, 30.0, -36.0, color=8))
+    f.append(_circle(21.0, -39.6, 2.4, color=1))
+    f.append(_circle(21.0, -39.6, 0.8, color=7))
+    f.append(_mtext(21.0, -30.0, "DC 12-24V", 2.1, color=7))
+    blocks.append(_wrap_block("SCX_MOD_THINKA", f))
 
     # 3. SCX_MOD_YCZNWL_GW (70 x 90 mm — Ycznwl AI Converged Gateway)
     f = _din_shell(70.0, 90.0, accent=140)

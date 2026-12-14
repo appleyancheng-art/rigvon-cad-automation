@@ -90,6 +90,7 @@ def _dump_dwg_via_autocad(dwg_path: Path, out_tsv: Path) -> None:
       (while (< _i (sslength _ss))
         (setq _en (ssname _ss _i) _e (entget _en) _t (cdr (assoc 0 _e)) _lay (cdr (assoc 8 _e)))
         (setq _col (if (assoc 62 _e) (cdr (assoc 62 _e)) 256))
+        (if (/= (cond ((cdr (assoc 60 _e))) (0)) 1)
         (cond
           ((= _t "LINE")
            (setq _p1 (cdr (assoc 10 _e)) _p2 (cdr (assoc 11 _e)))
@@ -128,6 +129,7 @@ def _dump_dwg_via_autocad(dwg_path: Path, out_tsv: Path) -> None:
                (setq _cs (cos _rot) _sn (sin _rot) _bx0 (car _p1) _by0 (cadr _p1) _be (entnext _bdef) _bc 0)
                (while (and _be (< _bc 250))
                  (setq _bed (entget _be) _bt (cdr (assoc 0 _bed)))
+                 (if (/= (cond ((cdr (assoc 60 _bed))) (0)) 1)
                  (cond
                    ((= _bt "LINE")
                     (setq _q1 (cdr (assoc 10 _bed)) _q2 (cdr (assoc 11 _bed)))
@@ -159,7 +161,7 @@ def _dump_dwg_via_autocad(dwg_path: Path, out_tsv: Path) -> None:
                       (progn
                         (princ (strcat "LWPOLYLINE\\t" _lay "\\t" (itoa _col) "\\t" _bcl "\\t" _bpts "\\n") _f)
                         (setq _n (1+ _n)))))
-                 )
+                 ))
                  (setq _be (entnext _be) _bc (1+ _bc)))))
            (setq _gb_s (if _has_gb (strcat (_s _gx1) "," (_s _gy1) "," (_s _gx2) "," (_s _gy2)) ""))
            (princ (strcat "INSERT\\t" _lay "\\t" (itoa _col) "\\t" (_s (car _p1)) "," (_s (cadr _p1)) "\\t" _bn "\\t" (_s _sx) "," (_s _sy) "," (_s _rot) "\\t" _gb_s "\\n") _f)
@@ -190,7 +192,7 @@ def _dump_dwg_via_autocad(dwg_path: Path, out_tsv: Path) -> None:
              (progn
                (princ (strcat "OTHER\\t" _lay "\\t" (itoa _col) "\\t" _t "\\t" (_s _ox1) "," (_s _oy1) "," (_s _ox2) "," (_s _oy2) "\\n") _f)
                (setq _n (1+ _n)))))
-        )
+        ))
         (setq _i (1+ _i))))
     (close _f)
     (strcat "dumped=" (itoa _n))

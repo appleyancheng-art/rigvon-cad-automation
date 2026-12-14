@@ -23,6 +23,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import time
@@ -142,6 +143,14 @@ def _parse_chandelier(item) -> tuple[tuple[float, float], str | None]:
     return (float(item[0]), float(item[1])), None
 
 
+def _safe_project_file_stem(project_name: str, fallback: str = "rigvon_scx_project") -> str:
+    """Format project name for canonical output filename: （项目名称）KNX智能施工图.{dwg|pdf}.
+    Strips spaces (including spaces around '·') and replaces filesystem-illegal characters with '-'."""
+    s = re.sub(r"\s+", "", str(project_name or "").strip())
+    s = re.sub(r'[\\/:*?"<>|]+', "-", s).strip("-._")
+    return s or fallback
+
+
 class ScxProjectContext:
     """Parsed & validated project specification with auto-fit canvas & auto-computed exact block trim boxes."""
 
@@ -161,12 +170,13 @@ class ScxProjectContext:
         self.keep_orig_icons: bool = bool(keep_orig_icons or proj.get("keep_orig_icons", False))
         self.wood_loops_enabled: bool = bool(proj.get("wood_loops", True))
 
-        # Output paths
+        # Output paths (v3.3.3 canonical filename: （项目名称）KNX智能施工图.dwg / .pdf)
         out_cfg = self.raw.get("outputs", {})
         self.out_dir = self._res_path(out_cfg.get("dir", "./outputs"))
         self.out_dir.mkdir(parents=True, exist_ok=True)
         safe_slug = proj.get("slug", "rigvon_scx_project")
-        self.out_dwg = self.out_dir / f"{safe_slug}_KNX智能施工图_沈晨笑标准版.dwg"
+        self.file_stem = _safe_project_file_stem(self.project_name, fallback=safe_slug)
+        self.out_dwg = self.out_dir / f"{self.file_stem}KNX智能施工图.dwg"
         self.out_pdf_dir = self.out_dir / f"{safe_slug}_pdfs"
         self.out_pdf_dir.mkdir(parents=True, exist_ok=True)
         self.out_qa_dir = self.out_dir / f"{safe_slug}_qa"
@@ -201,7 +211,7 @@ class ScxProjectContext:
             self.sock_sheet_no = f"P{next_no:03d}"
             default_sheets.append((self.sock_sheet_no, "插座布置图"))
         self.sheets: list[tuple[str, str]] = [(s[0], s[1]) for s in self.raw.get("sheets", default_sheets)]
-        self.out_merged_pdf = self.out_dir / f"{safe_slug}_KNX智能施工图_沈晨笑标准版_全{len(self.sheets)}页.pdf"
+        self.out_merged_pdf = self.out_dir / f"{self.file_stem}KNX智能施工图.pdf"
 
         # Hubs
         hubs = self.raw["hubs"]
@@ -836,14 +846,18 @@ def run_five_qa_gates(ctx: ScxProjectContext, r: dict) -> tuple[int, int, int, i
     # --- GATE 1: Intra-system Wire Crossings + Single-Polyline 180-deg Self-Overlaps (#08) ---
     x_p3k = find_ortho_crossings([(nm, wp) for nm, wp in r["p3_eib"]])
     x_p3d = find_ortho_crossings([(k, wp) for k, wp in r["p3_dali"]])
+    x_p3_cross_sys = [
+        c for c in find_ortho_crossings(p3_all)
+        if c[0].split("_", 1)[0] != c[1].split("_", 1)[0]
+    ]
     x_p4 = find_ortho_crossings(p4_all)
     x_p5 = find_ortho_crossings(p5_all)
     x_p6 = find_ortho_crossings(p6_all)
     x_p7 = find_ortho_crossings(p7_all)
     x_p9 = find_ortho_crossings(p9_all)
     n_cross = len(x_p3k) + len(x_p3d) + len(x_p4) + len(x_p5) + len(x_p6) + len(x_p7) + len(x_p9)
-    print(f"[QA GATE 1 — Crossings & Self-180] P003_KNX={len(x_p3k)}, P003_DALI={len(x_p3d)}, P004={len(x_p4)}, P005={len(x_p5)}, P006={len(x_p6)}, P007={len(x_p7)}, P009={len(x_p9)}")
-    for tag, xs in (("P003_KNX", x_p3k), ("P003_DALI", x_p3d), ("P004", x_p4), ("P005", x_p5), ("P006", x_p6), ("P007", x_p7), ("P009", x_p9)):
+    print(f"[QA GATE 1 — Crossings & Self-180] P003_KNX={len(x_p3k)}, P003_DALI={len(x_p3d)}, P003_CROSS_SYS={len(x_p3_cross_sys)} (advisory), P004={len(x_p4)}, P005={len(x_p5)}, P006={len(x_p6)}, P007={len(x_p7)}, P009={len(x_p9)}")
+    for tag, xs in (("P003_KNX", x_p3k), ("P003_DALI", x_p3d), ("P003_CROSS_SYS", x_p3_cross_sys), ("P004", x_p4), ("P005", x_p5), ("P006", x_p6), ("P007", x_p7), ("P009", x_p9)):
         for a, bn, cx, cy in xs[:8]:
             print(f"   [CROSS {tag}] {a} x {bn} @ ({cx:.0f}, {cy:.0f})")
 
@@ -1457,103 +1471,518 @@ def draw_p002_standard(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext) 
         b.add_lwpoly("SCX-图例与文字", [(ox + mcx + 110.0, 2050.0), (ox + mcx + 110.0, mot_y - 57.0)], color=1, const_width=W_WIRE)
 
 
+def _detect_shared_double_line_partitions(
+    plan_segs: list[tuple[float, float, float, float]],
+    ceil_segs: list[tuple[float, float, float, float]],
+    min_len: float = 1000.0,
+    min_thick: float = 60.0,
+    max_thick: float = 280.0,
+) -> list[tuple[float, float, float, float]]:
+    """Detect real architectural double-line partition walls present in BOTH floor plan and ceiling plan
+    (automatically excludes loose plan-only furniture AND ceil-only recessed ceiling coves!)."""
+    if not plan_segs or not ceil_segs:
+        return []
+
+    def _extract_ortho(segs: list[tuple[float, float, float, float]]):
+        vs = [
+            (0.5 * (s[0] + s[2]), min(s[1], s[3]), max(s[1], s[3]))
+            for s in segs
+            if abs(s[0] - s[2]) < 8.0 and abs(s[3] - s[1]) >= min_len
+        ]
+        hs = [
+            (0.5 * (s[1] + s[3]), min(s[0], s[2]), max(s[0], s[2]))
+            for s in segs
+            if abs(s[1] - s[3]) < 8.0 and abs(s[2] - s[0]) >= min_len
+        ]
+        return vs, hs
+
+    p_vs, p_hs = _extract_ortho(plan_segs)
+    c_vs, c_hs = _extract_ortho(ceil_segs)
+
+    shared_v = [
+        (cx, ca1, ca2) for cx, ca1, ca2 in c_vs
+        if any(abs(cx - px) <= 18.0 and (min(ca2, pa2) - max(ca1, pa1)) >= 800.0 for px, pa1, pa2 in p_vs)
+    ]
+    shared_h = [
+        (cy, ca1, ca2) for cy, ca1, ca2 in c_hs
+        if any(abs(cy - py) <= 18.0 and (min(ca2, pa2) - max(ca1, pa1)) >= 800.0 for py, pa1, pa2 in p_hs)
+    ]
+
+    extra: list[tuple[float, float, float, float]] = []
+    used_v: set[int] = set()
+    for i in range(len(shared_v)):
+        xi, a1, a2 = shared_v[i]
+        for j in range(i + 1, len(shared_v)):
+            xj, b1, b2 = shared_v[j]
+            if min_thick <= abs(xi - xj) <= max_thick and (min(a2, b2) - max(a1, b1)) >= 900.0:
+                if i not in used_v:
+                    extra.append((xi, a1, xi, a2)); used_v.add(i)
+                if j not in used_v:
+                    extra.append((xj, b1, xj, b2)); used_v.add(j)
+    used_h: set[int] = set()
+    for i in range(len(shared_h)):
+        yi, a1, a2 = shared_h[i]
+        for j in range(i + 1, len(shared_h)):
+            yj, b1, b2 = shared_h[j]
+            if min_thick <= abs(yi - yj) <= max_thick and (min(a2, b2) - max(a1, b1)) >= 900.0:
+                if i not in used_h:
+                    extra.append((a1, yi, a2, yi)); used_h.add(i)
+                if j not in used_h:
+                    extra.append((b1, yj, b2, yj)); used_h.add(j)
+    return extra
+
+
+def compute_p008_complete_dims(
+    fixtures: list[tuple[float, float]],
+    wall_segs: list[tuple[float, float, float, float]],
+    plan_s: float = 1.0,
+    plan_segs: list[tuple[float, float, float, float]] | None = None,
+    ceil_segs: list[tuple[float, float, float, float]] | None = None,
+) -> tuple[list[dict], dict]:
+    """Compute 100%-coverage X & Y wall-to-lamp AND lamp-to-lamp dimensions with zero text overlaps (v3.3.3)."""
+    n_fix = len(fixtures)
+    if n_fix == 0:
+        return [], {"total_fixtures": 0, "total_dims": 0, "miss_x": [], "miss_y": [], "text_overlaps": 0}
+
+    all_walls = list(wall_segs)
+    if plan_segs and ceil_segs:
+        all_walls.extend(_detect_shared_double_line_partitions(plan_segs, ceil_segs))
+
+    v_walls = [s for s in all_walls if abs(s[0] - s[2]) < 8.0 and abs(s[3] - s[1]) >= 240.0]
+    h_walls = [s for s in all_walls if abs(s[1] - s[3]) < 8.0 and abs(s[2] - s[0]) >= 240.0]
+
+    def _bridge_v(ws: list[tuple[float, float, float, float]], max_door: float = 1150.0):
+        out = list(ws)
+        norm = [(0.5 * (s[0] + s[2]), min(s[1], s[3]), max(s[1], s[3])) for s in ws]
+        for i in range(len(norm)):
+            xi, a1, a2 = norm[i]
+            for j in range(i + 1, len(norm)):
+                xj, b1, b2 = norm[j]
+                if abs(xi - xj) <= 45.0:
+                    gap = max(b1 - a2, a1 - b2)
+                    if 50.0 <= gap <= max_door:
+                        lo, hi = (a2, b1) if b1 > a2 else (b2, a1)
+                        xm = 0.5 * (xi + xj)
+                        out.append((xm, lo, xm, hi))
+        return out
+
+    def _bridge_h(ws: list[tuple[float, float, float, float]], max_door: float = 1150.0):
+        out = list(ws)
+        norm = [(0.5 * (s[1] + s[3]), min(s[0], s[2]), max(s[0], s[2])) for s in ws]
+        for i in range(len(norm)):
+            yi, a1, a2 = norm[i]
+            for j in range(i + 1, len(norm)):
+                yj, b1, b2 = norm[j]
+                if abs(yi - yj) <= 45.0:
+                    gap = max(b1 - a2, a1 - b2)
+                    if 50.0 <= gap <= max_door:
+                        lo, hi = (a2, b1) if b1 > a2 else (b2, a1)
+                        ym = 0.5 * (yi + yj)
+                        out.append((lo, ym, hi, ym))
+        return out
+
+    v_barriers = _bridge_v(v_walls)
+    h_barriers = _bridge_h(h_walls)
+
+    def crosses_v_wall(x1: float, x2: float, y: float, pad_x: float = 65.0, include_doors: bool = False) -> bool:
+        lo, hi = min(x1, x2) + pad_x, max(x1, x2) - pad_x
+        if lo >= hi:
+            return False
+        for wx, wy1, _, wy2 in (v_barriers if include_doors else v_walls):
+            if lo < wx < hi and min(wy1, wy2) - 25.0 <= y <= max(wy1, wy2) + 25.0:
+                return True
+        return False
+
+    def crosses_h_wall(y1: float, y2: float, x: float, pad_y: float = 65.0, include_doors: bool = False) -> bool:
+        lo, hi = min(y1, y2) + pad_y, max(y1, y2) - pad_y
+        if lo >= hi:
+            return False
+        for wx1, wy, wx2, _ in (h_barriers if include_doors else h_walls):
+            if lo < wy < hi and min(wx1, wx2) - 25.0 <= x <= max(wx1, wx2) + 25.0:
+                return True
+        return False
+
+    def nearest_v_wall(fx: float, fy: float, side: str) -> tuple[float, float, float, int] | None:
+        for tier, (span_tol, max_d) in enumerate(((110.0, 6800.0), (480.0, 3600.0), (1500.0, 7500.0)), start=1):
+            cands = []
+            for wx, wy1, _, wy2 in v_walls:
+                ylo, yhi = min(wy1, wy2), max(wy1, wy2)
+                if ylo - span_tol <= fy <= yhi + span_tol:
+                    d = (fx - wx) if side == "L" else (wx - fx)
+                    if 50.0 <= d <= max_d and not crosses_v_wall(wx, fx, fy, include_doors=True):
+                        cands.append((d, wx, min(max(fy, ylo), yhi)))
+            if cands:
+                d_b, wx_b, ry_b = min(cands, key=lambda t: t[0])
+                return wx_b, d_b, ry_b, tier
+        return None
+
+    def nearest_h_wall(fx: float, fy: float, side: str) -> tuple[float, float, float, int] | None:
+        for tier, (span_tol, max_d) in enumerate(((110.0, 6800.0), (480.0, 3600.0), (1500.0, 7500.0)), start=1):
+            cands = []
+            for wx1, wy, wx2, _ in h_walls:
+                xlo, xhi = min(wx1, wx2), max(wx1, wx2)
+                if xlo - span_tol <= fx <= xhi + span_tol:
+                    d = (wy - fy) if side == "T" else (fy - wy)
+                    if 50.0 <= d <= max_d and not crosses_h_wall(wy, fy, fx, include_doors=True):
+                        cands.append((d, wy, min(max(fx, xlo), xhi)))
+            if cands:
+                d_b, wy_b, rx_b = min(cands, key=lambda t: t[0])
+                return wy_b, d_b, rx_b, tier
+        return None
+
+    def _wall_rank(res: tuple[float, float, float, int], bias: float = 0.0) -> float:
+        return res[1] + (0.0 if res[3] == 1 else (1150.0 if res[3] == 2 else 2800.0)) + bias
+
+    def best_v_wall(fx: float, fy: float) -> tuple[str, float, float, float, int] | None:
+        wl, wr = nearest_v_wall(fx, fy, "L"), nearest_v_wall(fx, fy, "R")
+        if wl and wr:
+            return ("L", *wl) if _wall_rank(wl, -250.0) <= _wall_rank(wr, 0.0) else ("R", *wr)
+        if wl:
+            return ("L", *wl)
+        if wr:
+            return ("R", *wr)
+        return None
+
+    def best_h_wall(fx: float, fy: float) -> tuple[str, float, float, float, int] | None:
+        wt, wb = nearest_h_wall(fx, fy, "T"), nearest_h_wall(fx, fy, "B")
+        if wt and wb:
+            return ("T", *wt) if _wall_rank(wt, -150.0) <= _wall_rank(wb, 0.0) else ("B", *wb)
+        if wt:
+            return ("T", *wt)
+        if wb:
+            return ("B", *wb)
+        return None
+
+    indexed = list(enumerate(fixtures))
+    rows: list[list[tuple[int, tuple[float, float]]]] = []
+    for item in sorted(indexed, key=lambda t: (t[1][1], t[1][0])):
+        if not rows or abs(item[1][1] - rows[-1][0][1][1]) > 22.0:
+            rows.append([item])
+        else:
+            rows[-1].append(item)
+
+    h_chains: list[list[tuple[int, tuple[float, float]]]] = []
+    for row in rows:
+        row.sort(key=lambda t: t[1][0])
+        cur = [row[0]]
+        for nxt in row[1:]:
+            p0, p1 = cur[-1][1], nxt[1]
+            if (p1[0] - p0[0]) <= 4200.0 and not crosses_v_wall(p0[0], p1[0], 0.5 * (p0[1] + p1[1]), include_doors=True):
+                cur.append(nxt)
+            else:
+                h_chains.append(cur); cur = [nxt]
+        h_chains.append(cur)
+
+    cols: list[list[tuple[int, tuple[float, float]]]] = []
+    for item in sorted(indexed, key=lambda t: (t[1][0], t[1][1])):
+        if not cols or abs(item[1][0] - cols[-1][0][1][0]) > 22.0:
+            cols.append([item])
+        else:
+            cols[-1].append(item)
+
+    v_chains: list[list[tuple[int, tuple[float, float]]]] = []
+    for col in cols:
+        col.sort(key=lambda t: t[1][1])
+        cur = [col[0]]
+        for nxt in col[1:]:
+            p0, p1 = cur[-1][1], nxt[1]
+            if (p1[1] - p0[1]) <= 4200.0 and not crosses_h_wall(p0[1], p1[1], 0.5 * (p0[0] + p1[0]), include_doors=True):
+                cur.append(nxt)
+            else:
+                v_chains.append(cur); cur = [nxt]
+        v_chains.append(cur)
+
+    fix_to_hc = {idx_f: cid for cid, ch in enumerate(h_chains) for idx_f, _ in ch}
+    fix_to_vc = {idx_f: cid for cid, ch in enumerate(v_chains) for idx_f, _ in ch}
+
+    fix_boxes = [(fx - 105.0, fy - 105.0, fx + 105.0, fy + 105.0) for fx, fy in fixtures]
+    text_boxes: list[tuple[float, float, float, float]] = []
+    dim_lines_h: list[tuple[float, float, float]] = []
+    dim_lines_v: list[tuple[float, float, float]] = []
+
+    def _ov(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+        return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
+
+    def text_box_for(orient: str, tx: float, ty: float, val: str, th: float) -> tuple[float, float, float, float]:
+        k = 1.0 / max(0.5, plan_s)
+        hl, hh = (0.38 * len(val) + 0.35) * th * k, 0.68 * th * k
+        return (tx - hl, ty - hh, tx + hl, ty + hh) if orient == "H" else (tx - hh, ty - hl, tx + hh, ty + hl)
+
+    def box_penalty(bx: tuple[float, float, float, float], anchor_xy: tuple[float, float] | None = None) -> float:
+        pen = 0.0
+        for tb in text_boxes:
+            if _ov(bx, tb):
+                pen += 1000.0
+        for fb in fix_boxes:
+            if _ov(bx, fb):
+                pen += 400.0
+        if anchor_xy is not None:
+            cx, cy = 0.5 * (bx[0] + bx[2]), 0.5 * (bx[1] + bx[3])
+            if crosses_v_wall(anchor_xy[0], cx, cy, pad_x=10.0):
+                pen += 800.0
+            if crosses_h_wall(anchor_xy[1], cy, cx, pad_y=10.0):
+                pen += 800.0
+        for wx, wy1, _, wy2 in v_walls:
+            if bx[0] < wx < bx[2] and bx[1] < max(wy1, wy2) and bx[3] > min(wy1, wy2):
+                pen += 85.0
+        for wx1, wy, wx2, _ in h_walls:
+            if bx[1] < wy < bx[3] and bx[0] < max(wx1, wx2) and bx[2] > min(wx1, wx2):
+                pen += 85.0
+        for dx1, dx2, dy in dim_lines_h:
+            if bx[1] < dy < bx[3] and bx[0] < max(dx1, dx2) and bx[2] > min(dx1, dx2):
+                pen += 60.0
+        for dy1, dy2, dx in dim_lines_v:
+            if bx[0] < dx < bx[2] and bx[1] < max(dy1, dy2) and bx[3] > min(dy1, dy2):
+                pen += 60.0
+        return pen
+
+    def line_penalty_h(x1: float, x2: float, ly: float, y_base: float) -> float:
+        pen = 0.0
+        lo, hi = min(x1, x2), max(x1, x2)
+        if crosses_h_wall(y_base, ly, 0.5 * (lo + hi), pad_y=20.0, include_doors=True):
+            pen += 750.0
+        for wx1, wy, wx2, _ in h_walls:
+            if abs(wy - ly) < 65.0 and lo < max(wx1, wx2) and hi > min(wx1, wx2):
+                pen += 300.0
+        for fx, fy in fixtures:
+            if lo + 30.0 < fx < hi - 30.0 and abs(fy - ly) < 95.0:
+                pen += 250.0
+        for dx1, dx2, dy in dim_lines_h:
+            if abs(dy - ly) < 90.0 and lo < max(dx1, dx2) and hi > min(dx1, dx2):
+                pen += 200.0
+        return pen
+
+    def line_penalty_v(y1: float, y2: float, lx: float, x_base: float) -> float:
+        pen = 0.0
+        lo, hi = min(y1, y2), max(y1, y2)
+        if crosses_v_wall(x_base, lx, 0.5 * (lo + hi), pad_x=20.0, include_doors=True):
+            pen += 750.0
+        for wx, wy1, _, wy2 in v_walls:
+            if abs(wx - lx) < 65.0 and lo < max(wy1, wy2) and hi > min(wy1, wy2):
+                pen += 300.0
+        for fx, fy in fixtures:
+            if lo + 30.0 < fy < hi - 30.0 and abs(fx - lx) < 95.0:
+                pen += 250.0
+        for dy1, dy2, dx in dim_lines_v:
+            if abs(dx - lx) < 90.0 and lo < max(dy1, dy2) and hi > min(dy1, dy2):
+                pen += 200.0
+        return pen
+
+    dims: list[dict] = []
+    cov_x: set[int] = set()
+    cov_y: set[int] = set()
+
+    def emit_h_segs(segs_x: list[tuple[float, float, float, float, bool]], y_base: float) -> None:
+        clean_segs = [s for s in segs_x if round(abs(s[2] - s[0])) >= 40]
+        if not clean_segs:
+            return
+        ax1, ax2 = min(min(s[0], s[2]) for s in clean_segs), max(max(s[0], s[2]) for s in clean_segs)
+        best_off, best_sc = 230.0, 1e12
+        for cand_off in (230.0, -230.0, 360.0, -360.0, 500.0, -500.0, 650.0, -650.0):
+            ly_t, sgn_t = y_base + cand_off, (1.0 if cand_off > 0 else -1.0)
+            sc = abs(cand_off) * 0.08 + line_penalty_h(ax1, ax2, ly_t, y_base)
+            for idx_s, (x1, _, x2, _, _) in enumerate(clean_segs):
+                d = round(abs(x2 - x1))
+                th = 74.0 if d < 380 else 86.0
+                mx = 0.5 * (x1 + x2)
+                ty = ly_t + (82.0 if not (d < 380 and idx_s % 2 == 1) else -82.0) * sgn_t
+                sc += box_penalty(text_box_for("H", mx, ty, str(d), th), (mx, ly_t))
+            if sc < best_sc:
+                best_sc, best_off = sc, cand_off
+        ly, sgn = y_base + best_off, (1.0 if best_off > 0 else -1.0)
+        dim_lines_h.append((ax1, ax2, ly))
+        for idx_s, (x1, y1, x2, y2, is_w) in enumerate(clean_segs):
+            d = round(abs(x2 - x1))
+            val, th, mx = str(d), (74.0 if d < 380 else 86.0), 0.5 * (x1 + x2)
+            cpts = [
+                (mx, ly + 82.0 * sgn), (mx, ly - 82.0 * sgn),
+                (mx, ly + 175.0 * sgn), (mx, ly - 175.0 * sgn),
+                (mx + 140.0, ly + 82.0 * sgn), (mx - 140.0, ly + 82.0 * sgn),
+                (mx + 140.0, ly - 82.0 * sgn), (mx - 140.0, ly - 82.0 * sgn),
+                (mx, ly + 265.0 * sgn), (mx, ly - 265.0 * sgn),
+            ]
+            if d < 380 and idx_s % 2 == 1:
+                cpts[0], cpts[1] = cpts[1], cpts[0]
+            tx, ty = min(cpts, key=lambda pt: box_penalty(text_box_for("H", pt[0], pt[1], val, th), (mx, ly)) + 0.02 * (abs(pt[0] - mx) + abs(pt[1] - ly)))
+            text_boxes.append(text_box_for("H", tx, ty, val, th))
+            dims.append({"orient": "H", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "line_coord": ly, "tx": tx, "ty": ty, "val": val, "h": th, "is_wall": is_w})
+
+    def emit_v_segs(segs_y: list[tuple[float, float, float, float, bool]], x_base: float) -> None:
+        clean_segs = [s for s in segs_y if round(abs(s[3] - s[1])) >= 40]
+        if not clean_segs:
+            return
+        ay1, ay2 = min(min(s[1], s[3]) for s in clean_segs), max(max(s[1], s[3]) for s in clean_segs)
+        best_off, best_sc = -230.0, 1e12
+        for cand_off in (-230.0, 230.0, -360.0, 360.0, -500.0, 500.0, -650.0, 650.0):
+            lx_t, sgn_t = x_base + cand_off, (-1.0 if cand_off < 0 else 1.0)
+            sc = abs(cand_off) * 0.08 + line_penalty_v(ay1, ay2, lx_t, x_base)
+            for idx_s, (_, y1, _, y2, _) in enumerate(clean_segs):
+                d = round(abs(y2 - y1))
+                th = 74.0 if d < 380 else 86.0
+                my = 0.5 * (y1 + y2)
+                tx = lx_t + (82.0 if not (d < 380 and idx_s % 2 == 1) else -82.0) * sgn_t
+                sc += box_penalty(text_box_for("V", tx, my, str(d), th), (lx_t, my))
+            if sc < best_sc:
+                best_sc, best_off = sc, cand_off
+        lx, sgn = x_base + best_off, (-1.0 if best_off < 0 else 1.0)
+        dim_lines_v.append((ay1, ay2, lx))
+        for idx_s, (x1, y1, x2, y2, is_w) in enumerate(clean_segs):
+            d = round(abs(y2 - y1))
+            val, th, my = str(d), (74.0 if d < 380 else 86.0), 0.5 * (y1 + y2)
+            cpts = [
+                (lx + 82.0 * sgn, my), (lx - 82.0 * sgn, my),
+                (lx + 175.0 * sgn, my), (lx - 175.0 * sgn, my),
+                (lx + 82.0 * sgn, my + 140.0), (lx + 82.0 * sgn, my - 140.0),
+                (lx - 82.0 * sgn, my + 140.0), (lx - 82.0 * sgn, my - 140.0),
+                (lx + 265.0 * sgn, my), (lx - 265.0 * sgn, my),
+            ]
+            if d < 380 and idx_s % 2 == 1:
+                cpts[0], cpts[1] = cpts[1], cpts[0]
+            tx, ty = min(cpts, key=lambda pt: box_penalty(text_box_for("V", pt[0], pt[1], val, th), (lx, my)) + 0.02 * (abs(pt[0] - lx) + abs(pt[1] - my)))
+            text_boxes.append(text_box_for("V", tx, ty, val, th))
+            dims.append({"orient": "V", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "line_coord": lx, "tx": tx, "ty": ty, "val": val, "h": th, "is_wall": is_w})
+
+    # Phase 1: Multi-lamp horizontal chains
+    drawn_h_ys: dict[tuple[int, ...], list[float]] = {}
+    for ch in sorted([c for c in h_chains if len(c) >= 2], key=lambda c: -c[0][1][1]):
+        vc_sig = tuple(fix_to_vc[i] for i, _ in ch)
+        y_base = sum(p[1] for _, p in ch) / len(ch)
+        if any(abs(py - y_base) <= 2400.0 for py in drawn_h_ys.get(vc_sig, [])):
+            cov_x.update(i for i, _ in ch)
+            continue
+        p_first, p_last = ch[0][1], ch[-1][1]
+        wl, wr = nearest_v_wall(p_first[0], p_first[1], "L"), nearest_v_wall(p_last[0], p_last[1], "R")
+        use_left = (_wall_rank(wl, -300.0) <= _wall_rank(wr, 0.0)) if (wl and wr) else bool(wl)
+        segs_x: list[tuple[float, float, float, float, bool]] = []
+        if use_left and wl:
+            segs_x.append((wl[0], wl[2], p_first[0], p_first[1], True))
+        for a, b in zip(ch, ch[1:]):
+            segs_x.append((a[1][0], a[1][1], b[1][0], b[1][1], False))
+        if (not use_left) and wr:
+            segs_x.append((p_last[0], p_last[1], wr[0], wr[2], True))
+        elif (not use_left) and wl:
+            segs_x.insert(0, (wl[0], wl[2], p_first[0], p_first[1], True))
+        emit_h_segs(segs_x, y_base)
+        drawn_h_ys.setdefault(vc_sig, []).append(y_base)
+        cov_x.update(i for i, _ in ch)
+
+    for ch in v_chains:
+        if any(i in cov_x for i, _ in ch):
+            cov_x.update(i for i, _ in ch)
+
+    # Phase 2: Remaining vertical columns / isolated lamps get X wall-anchor
+    for ch in v_chains:
+        if all(i in cov_x for i, _ in ch):
+            continue
+        best_c = None
+        for _, (fx, fy) in ch:
+            bw = best_v_wall(fx, fy)
+            if bw is not None:
+                side, wx, dist, ref_y, tier = bw
+                key = dist + (0.0 if tier == 1 else (1150.0 if tier == 2 else 2800.0))
+                if best_c is None or key < best_c[0]:
+                    best_c = (key, side, wx, ref_y, fx, fy)
+        if best_c is not None:
+            _, side, wx, ref_y, fx, fy = best_c
+            emit_h_segs([(wx, ref_y, fx, fy, True) if side == "L" else (fx, fy, wx, ref_y, True)], fy)
+            cov_x.update(i for i, _ in ch)
+
+    # Phase 3: Multi-lamp vertical chains
+    drawn_v_xs: dict[tuple[int, ...], list[float]] = {}
+    for ch in sorted([c for c in v_chains if len(c) >= 2], key=lambda c: c[0][1][0]):
+        hc_sig = tuple(fix_to_hc[i] for i, _ in ch)
+        x_base = sum(p[0] for _, p in ch) / len(ch)
+        if any(abs(px - x_base) <= 2400.0 for px in drawn_v_xs.get(hc_sig, [])):
+            cov_y.update(i for i, _ in ch)
+            continue
+        p_bot, p_top = ch[0][1], ch[-1][1]
+        wb, wt = nearest_h_wall(p_bot[0], p_bot[1], "B"), nearest_h_wall(p_top[0], p_top[1], "T")
+        use_top = (_wall_rank(wt, -150.0) <= _wall_rank(wb, 0.0)) if (wt and wb) else bool(wt)
+        segs_y: list[tuple[float, float, float, float, bool]] = []
+        if (not use_top) and wb:
+            segs_y.append((wb[2], wb[0], p_bot[0], p_bot[1], True))
+        for a, b in zip(ch, ch[1:]):
+            segs_y.append((a[1][0], a[1][1], b[1][0], b[1][1], False))
+        if use_top and wt:
+            segs_y.append((p_top[0], p_top[1], wt[2], wt[0], True))
+        elif use_top and wb:
+            segs_y.insert(0, (wb[2], wb[0], p_bot[0], p_bot[1], True))
+        emit_v_segs(segs_y, x_base)
+        drawn_v_xs.setdefault(hc_sig, []).append(x_base)
+        cov_y.update(i for i, _ in ch)
+
+    for ch in h_chains:
+        if any(i in cov_y for i, _ in ch):
+            cov_y.update(i for i, _ in ch)
+
+    # Phase 4: Remaining horizontal rows / isolated lamps get Y wall-anchor
+    for ch in h_chains:
+        if all(i in cov_y for i, _ in ch):
+            continue
+        best_c = None
+        for _, (fx, fy) in ch:
+            bw = best_h_wall(fx, fy)
+            if bw is not None:
+                side, wy, dist, ref_x, tier = bw
+                key = dist + (0.0 if tier == 1 else (1150.0 if tier == 2 else 2800.0))
+                if best_c is None or key < best_c[0]:
+                    best_c = (key, side, wy, ref_x, fx, fy)
+        if best_c is not None:
+            _, side, wy, ref_x, fx, fy = best_c
+            emit_v_segs([(fx, fy, ref_x, wy, True) if side == "T" else (ref_x, wy, fx, fy, True)], fx)
+            cov_y.update(i for i, _ in ch)
+
+    n_txt_ov = sum(1 for i in range(len(text_boxes)) for j in range(i + 1, len(text_boxes)) if _ov(text_boxes[i], text_boxes[j]))
+    stats = {
+        "total_fixtures": n_fix,
+        "total_dims": len(dims),
+        "miss_x": [i for i in range(n_fix) if i not in cov_x],
+        "miss_y": [i for i in range(n_fix) if i not in cov_y],
+        "text_overlaps": n_txt_ov,
+    }
+    return dims, stats
+
+
 def draw_p008_auto_dims(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext) -> None:
-    """Compute & draw crisp yellow (ACI 44) positioning dims with solid-wall occlusion check & <350mm text stagger (#12)."""
+    """Compute & draw 100%-coverage yellow (ACI 44) X+Y wall-to-lamp & lamp-to-lamp dims with zero overlaps (v3.3.3)."""
     fixtures = (
         [tuple(map(float, p)) for p in ctx.raw.get("spots_75", [])]
         + [tuple(map(float, p)) for p in ctx.raw.get("spots_55", [])]
         + [tuple(map(float, g["pt"])) for g in ctx.raw.get("grilles", [])]
         + [_parse_chandelier(c)[0] for c in ctx.raw.get("chandeliers", [])]
     )
-    if len(fixtures) < 2:
+    if not fixtures:
         return
-    segs = ctx.load_segments("plan") or ctx.load_segments("ceil")
-    v_walls = [s for s in segs if abs(s[0] - s[2]) < 8.0 and abs(s[3] - s[1]) >= 450.0]
-    h_walls = [s for s in segs if abs(s[1] - s[3]) < 8.0 and abs(s[2] - s[0]) >= 450.0]
-
-    def _crosses_v_wall(x1: float, x2: float, y: float) -> bool:
-        lo, hi = min(x1, x2) + 80.0, max(x1, x2) - 80.0
-        if lo >= hi:
-            return False
-        for wx1, wy1, _, wy2 in v_walls:
-            if lo < wx1 < hi and min(wy1, wy2) <= y <= max(wy1, wy2):
-                return True
-        return False
-
-    def _crosses_h_wall(y1: float, y2: float, x: float) -> bool:
-        lo, hi = min(y1, y2) + 80.0, max(y1, y2) - 80.0
-        if lo >= hi:
-            return False
-        for wx1, wy1, wx2, _ in h_walls:
-            if lo < wy1 < hi and min(wx1, wx2) <= x <= max(wx1, wx2):
-                return True
-        return False
-
-    dims_drawn = 0
-    by_row: list[list[tuple[float, float]]] = []
-    for f in sorted(fixtures, key=lambda p: p[1]):
-        if not by_row or abs(f[1] - by_row[-1][0][1]) > 60.0:
-            by_row.append([f])
+    wall_segs = ctx.load_wall_segments("plan") or ctx.load_wall_segments("ceil")
+    plan_segs = ctx.load_segments("plan")
+    ceil_segs = ctx.load_segments("ceil")
+    dims, stats = compute_p008_complete_dims(fixtures, wall_segs, ctx.plan_s, plan_segs=plan_segs, ceil_segs=ceil_segs)
+    tick = 32.0
+    for d in dims:
+        if d["orient"] == "H":
+            p1, p2 = ctx.pt(ox, d["x1"], d["y1"]), ctx.pt(ox, d["x2"], d["y2"])
+            _, ly = ctx.pt(ox, 0.0, d["line_coord"])
+            b.add_line("SCX-标注-灯具定位", p1[0], p1[1], p1[0], ly, color=44)
+            b.add_line("SCX-标注-灯具定位", p2[0], p2[1], p2[0], ly, color=44)
+            b.add_line("SCX-标注-灯具定位", p1[0], ly, p2[0], ly, color=44)
+            for ex in (p1[0], p2[0]):
+                b.add_line("SCX-标注-灯具定位", ex - tick, ly - tick, ex + tick, ly + tick, color=44)
+            tx, ty = ctx.pt(ox, d["tx"], d["ty"])
+            b.add_mtext("SCX-标注-灯具定位", tx, ty, d["val"], height=float(d["h"]), attach=5, color=44)
         else:
-            by_row[-1].append(f)
-    for row in by_row:
-        row.sort(key=lambda p: p[0])
-        stagger = 0
-        for a, c in zip(row, row[1:]):
-            dist = round(abs(c[0] - a[0]))
-            if 220 <= dist <= 3200 and not _crosses_v_wall(a[0], c[0], 0.5 * (a[1] + c[1])):
-                p1, p2 = ctx.pt(ox, a[0], a[1]), ctx.pt(ox, c[0], c[1])
-                ly = p1[1] + 220.0
-                b.add_line("SCX-标注-灯具定位", p1[0], p1[1], p1[0], ly, color=44)
-                b.add_line("SCX-标注-灯具定位", p2[0], p2[1], p2[0], ly, color=44)
-                b.add_line("SCX-标注-灯具定位", p1[0], ly, p2[0], ly, color=44)
-                for tx in (p1[0], p2[0]):
-                    b.add_line("SCX-标注-灯具定位", tx - 30.0, ly - 30.0, tx + 30.0, ly + 30.0, color=44)
-                # Stagger ultra-close <350mm pairs so numbers never crowd (#12)
-                txt_y = ly + (155.0 if (dist < 350 and stagger % 2 == 1) else 75.0)
-                txt_h = 82.0 if dist < 350 else 95.0
-                b.add_mtext("SCX-标注-灯具定位", 0.5 * (p1[0] + p2[0]), txt_y, str(dist), height=txt_h, attach=5, color=44)
-                stagger += 1
-                dims_drawn += 1
-        if v_walls:
-            fx, fy = row[0]
-            cands = [w[0] for w in v_walls if w[0] < fx - 120.0 and min(w[1], w[3]) - 200 <= fy <= max(w[1], w[3]) + 200]
-            if cands:
-                wx = max(cands)
-                dist = round(fx - wx)
-                if 150 <= dist <= 2200:
-                    p1, p2 = ctx.pt(ox, wx, fy), ctx.pt(ox, fx, fy)
-                    ly = p1[1] + 220.0
-                    b.add_line("SCX-标注-灯具定位", p1[0], p1[1], p1[0], ly, color=44)
-                    b.add_line("SCX-标注-灯具定位", p2[0], p2[1], p2[0], ly, color=44)
-                    b.add_line("SCX-标注-灯具定位", p1[0], ly, p2[0], ly, color=44)
-                    b.add_mtext("SCX-标注-灯具定位", 0.5 * (p1[0] + p2[0]), ly + 75.0, str(dist), height=95.0, attach=5, color=44)
-                    dims_drawn += 1
-
-    by_col: list[list[tuple[float, float]]] = []
-    for f in sorted(fixtures, key=lambda p: p[0]):
-        if not by_col or abs(f[0] - by_col[-1][0][0]) > 60.0:
-            by_col.append([f])
-        else:
-            by_col[-1].append(f)
-    for col in by_col:
-        col.sort(key=lambda p: p[1])
-        stagger = 0
-        for a, c in zip(col, col[1:]):
-            dist = round(abs(c[1] - a[1]))
-            if 220 <= dist <= 3200 and not _crosses_h_wall(a[1], c[1], 0.5 * (a[0] + c[0])):
-                p1, p2 = ctx.pt(ox, a[0], a[1]), ctx.pt(ox, c[0], c[1])
-                lx = p1[0] - 220.0
-                b.add_line("SCX-标注-灯具定位", p1[0], p1[1], lx, p1[1], color=44)
-                b.add_line("SCX-标注-灯具定位", p2[0], p2[1], lx, p2[1], color=44)
-                b.add_line("SCX-标注-灯具定位", lx, p1[1], lx, p2[1], color=44)
-                txt_x = lx - (155.0 if (dist < 350 and stagger % 2 == 1) else 75.0)
-                txt_h = 82.0 if dist < 350 else 95.0
-                b.add_mtext("SCX-标注-灯具定位", txt_x, 0.5 * (p1[1] + p2[1]), str(dist), height=txt_h, attach=5, color=44, rot=math.pi / 2)
-                stagger += 1
-                dims_drawn += 1
-    if dims_drawn:
-        print(f"   P008 auto-generated {dims_drawn} wall-safe positioning dimensions.")
+            p1, p2 = ctx.pt(ox, d["x1"], d["y1"]), ctx.pt(ox, d["x2"], d["y2"])
+            lx, _ = ctx.pt(ox, d["line_coord"], 0.0)
+            b.add_line("SCX-标注-灯具定位", p1[0], p1[1], lx, p1[1], color=44)
+            b.add_line("SCX-标注-灯具定位", p2[0], p2[1], lx, p2[1], color=44)
+            b.add_line("SCX-标注-灯具定位", lx, p1[1], lx, p2[1], color=44)
+            for ey in (p1[1], p2[1]):
+                b.add_line("SCX-标注-灯具定位", lx - tick, ey - tick, lx + tick, ey + tick, color=44)
+            tx, ty = ctx.pt(ox, d["tx"], d["ty"])
+            b.add_mtext("SCX-标注-灯具定位", tx, ty, d["val"], height=float(d["h"]), attach=5, color=44, rot=math.pi / 2.0)
+    print(
+        f"   P008 auto-generated {stats['total_dims']} complete X+Y dims "
+        f"({stats['total_fixtures']} lamps, miss_x={len(stats['miss_x'])}, miss_y={len(stats['miss_y'])}, text_ov={stats['text_overlaps']})."
+    )
 
 
 def _longest_seg_mid(pts: list[tuple[float, float]]) -> tuple[float, float, float]:

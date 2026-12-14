@@ -1,4 +1,4 @@
-# 睿光智能 CAD 施工对接图自动化（内部分发生产版 v3.3.2）
+# 睿光智能 CAD 施工对接图自动化（内部分发生产版 v3.3.3）
 
 > **更新日期**：`2026-12-14` ｜ **分发仓库**：`https://github.com/appleyancheng-art/rigvon-cad-automation`
 
@@ -33,5 +33,5 @@
    - 第 2 步：`engine/extract_orig_dwg.py --extract` 提取 `0.05mm` 极细灰阶底图（导出 `wall_segments`，支持 `--crop-walls`、`--exclude-layers`、`--keep-orig-icons`）、带标尺网格图及含 `other_objects`（`IMAGE/OLE2FRAME`）的 `<name>_candidates.json`；
    - 第 3 步：参照 `examples/project_spec.example.json` 填写 `project_spec.json`（所有壁装智能面板须标明 `wall_x`/`wall_y` + `wall_side` 或 `snap_to_wall: true` 实现 **0.0 mm 紧贴墙面**；窗帘电机必须紧凑贴窗帘盒左/右端墙角；直线灯带自动强制端头接线且防共线压红线；**`routes` 留空 `{}`** 直接交给 `engine/scx_auto_router.py` 非均匀精确网格自动求解零交叉零波折布线，支持 P007 木作回路与 P009 网络监控专页）；
    - 第 4 步：运行 `engine/scx_project_runner.py --spec <json> --preview-only`，**五门禁硬质检（交叉含单线 180° 自重叠 / 压设备 / 端点缝隙 / 100% 覆盖 / 电箱不重叠不超框）全为 `0 / 0 / 0 / 0 / 0` 且末端波折为 `0`**；
-   - 第 5 步：运行 `engine/scx_project_runner.py --spec <json>`（可按需加 `--no-pdf` 或 `--keep-orig-icons`）多行 staged `.lsp` 极速写盘并通过实机 **Gate 6（`EXTMIN/EXTMAX`）** 后视觉验收交付。
+   - 第 5 步：运行 `engine/scx_project_runner.py --spec <json>`（可按需加 `--no-pdf` 或 `--keep-orig-icons`）多行 staged `.lsp` 极速写盘并通过实机 **Gate 6（`EXTMIN/EXTMAX`）** 后视觉验收交付，成品统一保存为 `<项目名称>KNX智能施工图.dwg`（及按需 `.pdf`）。
 4. **Mac AutoCAD 铁律**：保持 `METALMODE = 1`（严禁设 `0` 造成缩放汉字乱码）；**严禁设置 `BACKGROUNDPLOT` 或 `FILEDIA = 0`**；不要用命令行 `_.-INSERT`。

@@ -1,36 +1,27 @@
-# 睿光智能 CAD 施工对接图自动化（内部标准分发版）
+# 睿光智能 · CAD 施工对接图自动化
 
-> **当前标准版本**：**沈晨笑标准版 v3.3.4** ｜ **最近更新日期**：**`2026-12-15`** ｜ **完整变更**：[CHANGELOG.md](CHANGELOG.md)
+**Mac 版 AutoCAD 2024–2026** · 沈晨笑标准版 v3.3.4 · 版本日期 2026-12-15 · [文档更新 2026-12-16](CHANGELOG.md)
 
-一套开箱即用的 **Mac 版 AutoCAD（2024/2025/2026）+ AutoLISP MCP + 49 块合一母版 + 全自动零交叉布线引擎 + 六门禁质检 + 启动自动云端版本同步 & 新图块共享回传**，支持 **Codex、Antigravity、Claude Code、Cursor、豆包/Trae 等任意 AI 助手**按睿光智能「沈晨笑标准版」规范全自动生成可编辑施工对接图（`.dwg` + 带书签合并 ISO A3 `.pdf`）。
+把装修 DWG 底图和智能家居方案整理成施工对接图。用统一图块标出面板、灯具、窗帘和设备，绘制 KNX、DALI 等线路，检查图面后输出可编辑的 DWG 和带书签的 A3 PDF。
 
----
+[首次安装](#install) · [日常画图](#draw) · [原地更新](#upgrade) · [图块图鉴](skill/rigvon-cad-drawing/references/scx_symbol_catalog.png) · [更新日志](CHANGELOG.md)
 
-## 最近更新记录（按更新日期）
+## 开始前准备什么
 
-| 更新日期 | 版本 | 主要更新内容 |
-| :--- | :---: | :--- |
-| **`2026-12-15`** | **`v3.3.4`** | **P008 原生可编辑 `睿光标注`（洋红 ACI `220` + `DIMFXLON=1` 短延伸线 + 闭合全墙到墙/吊顶内框双轴链）+ 1:1 防放大比例守护 + MCP 进程误判修复**：吸收人工校正版 P008 标准，全面改用原生 `_.DIMLINEAR`/`_.DIMTEDIT`（样式 `睿光标注`、ACI `220`、固定 `120mm` 短延伸线、`_ArchTick`、`165mm` 大号清晰字高）替代散装 `LINE+MTEXT`；每间房横纵主链双向闭合「墙→灯→灯→对墙」，回字形吊顶居中灯自动对齐吊顶内框，`<450mm` 自动错开防粘连；`_compute_auto_fit` 锁死 `plan_scale<=1.0` 且写入 `DIMLFAC=1/plan_scale` 根治原生 `DLI` 数值偏大；修复 `server.py` 将 `AutoCAD视口守护.app` 误判为 AutoCAD 本体的 Bug |
-| **2026-12-14** | **v3.3.3** | **P008 全灯具 100% X/Y 完整定位标尺 + 成品统一命名 `（项目名称）KNX智能施工图` + 动态块隐藏图元过滤（根治底图家具重影）+ P003 跨系统交叉检测**：`scx_project_runner.py` 全面升级 `compute_p008_complete_dims()`（真实结构墙 + `plan∩ceil` 双线隔墙、门洞桥接、2D 避障零压字，确保 100% 全部灯具具备墙到灯与灯间距 X/Y 双轴定位）；成品文件统一命名 `<项目名称>KNX智能施工图.dwg/.pdf`；`extract_orig_dwg.py` 自动过滤动态块 `DXF 60=1` 隐藏图元消除床具重影；门禁 1 新增 `P003_CROSS_SYS` 跨系统交叉检测 |
-| **2026-12-14** | **v3.3.2** | **AI 自绘新图块自动入库回传云端 + 49 块母版（新增惠风 K19 & Thinka）+ RGBW 五芯线 + 独立 220V 预留强电 + 高亮 CAT6 与平行间距加固**：新增 `SCX_MOD_HUIFENG_K19`（惠风 K19 空调模块）与 `SCX_MOD_THINKA`（Thinka HomeKit 网关）升级至 49 块母版与 5×10 图鉴，并确立「AI 自绘新图块自动烘焙并同步云端」团队共享闭环；P006 新增 RGBW 彩光洋红五芯线（`RVV 5*1.0`）；新增 `aux_220v_devices` 支持 iPad/HomePod 独立 220V 强电预留（P003 不挂 KNX、P004 强电箱直供）；P002 支持动态 5–7 模块系统图；P003 CAT6 改高亮青色 `ACI 4` 并加大平行干线间距防重合 |
-| **2026-12-13** | **v3.3.1** | **启动自动核对云端版本更新 + 47 块母版升级 + 窗帘贴墙角 & 直线灯带端点硬吸附 + 外来 DWG 弹窗放行**：`setup.sh --check-update` 每次画图前自动对比云端 GitHub 版本，有新版自动原地拉取并同步 Skill；新增 `ABB DG/S 2.64.1.1`、`HDL M/GWASC.1`、`中虹 KNX VRF` 三款导轨模块升级至 47 块母版与 5×9 图鉴；确立窗帘电机贴窗帘盒左/右端墙角规范；直线灯带自动强制物理端头（`p1`/`p2`）接线且三芯线防共线压红线；MCP 补全 Mac AutoCAD 顶层「打开 - 外来 DWG 文件」弹窗自动审批，优化 P002 双通道 DALI 与 P009 网线标注 |
-| **2026-12-13** | **v3.3** | **全套 1/2/3/4/6/8 键正方形 KNX 面板重绘 + 面板 0.0 mm 贴墙吸附 + 缺省图标先询问后自绘协议**：按 86 型金属边框产品风格统一重绘 `SCX_KNX_PANEL_1/2/3/4/6/8`（全系 `120×120` 正方形）并升级 44 块母版与图鉴；P002/P003 图例与布点全系支持 1–8 键；`extract_orig_dwg.py` 导出 `wall_segments` + `scx_project_runner.py` 新增 `_snap_panels_to_walls()` 实现面板 0.0 mm 紧贴室内墙面防浮空防骑墙；Skill 写入高阶模型缺省图标「先询问、后按风格矢量自绘」规范 |
-| **2026-12-13** | **v3.2** | **全量落地 60 射灯外测 15 项升级（#01–#15）**：`cad_engine.py` 多行 staged `.lsp` 写盘（1000+ 图元 3s 告别 120s 超时）；`orig_center` 自动从 `meta_json` 回退 + 实机 **Gate 6（`EXTMIN/EXTMAX`）** 杜绝底图漂移；非均匀精确端口网格 + 末端波折拉直（`0` 波折）+ 方位角单调星型扇出 + 短回路优先多侧溢出 + 拦截单线 180° 自重叠；P007 补齐 `K` 检修口与天蓝回路；P008 改灰阶底图防撞黄并支持防跨墙标注；P002 省略 `4键面板×0`；`extract_orig_dwg.py` 新增 `--crop-walls`/`--exclude-layers` 与 `IMAGE/OLE2FRAME` 捕获；新增 **`--keep-orig-icons` 保留原图图标模式**、**P009 全屋网络与监控弱电布线专页**、`--no-pdf` 与 `setup.sh` 自动刷新旧 MCP 路径 |
-| **2026-12-13** | **v3.1** | **全面吸收外部两台 Mac（Codex + 豆包）实战复盘**：新增全自动零交叉避障正交布线器 `engine/scx_auto_router.py`（50 射灯 0.12s 自动出图）；升级为五门禁硬质检；修复 `extract_orig_dwg.py` 空底图；P001 真实宽度自动 1–3 排换行；P003–P008 自动居中缩放；MCP 忽略屏幕共享浮标并自动批准天正/外部参照弹窗；全命令强制 `--python ">=3.11"` |
-| **2026-12-12** | **v3.0.1** | 补全跨 Agent 防重复克隆、强制永久目录 `~/rigvon-cad-automation`、一键原地更新（`git pull --ff-only && ./setup.sh`）及豆包终端直跑免卡原生 MCP 指引 |
-| **2026-12-12** | **v3.0** | **分发版与研发源仓库（`-Source`）彻底分离**；39 块合一零缺陷母版开箱即用 + 39 块可视化图鉴；新增通用客户原图提取器 `extract_orig_dwg.py`（带 500/1000mm 坐标网格图）与配置驱动出图器 `scx_project_runner.py`；MCP 根治豆包/搜狗等中文输入法吞字符与中文用户名兼容问题；`setup.sh` 支持跨 Agent 一键安装、自动写入 Codex MCP 与 `--doctor` 体检 |
-| **2026-12-12** | **v2.3** | 新增线与非目标设备避障门禁（`find_wire_device_overlaps`）与端点贴合门禁（`find_endpoint_gaps`）；实测全部图块真实边界实现 0.00mm 贴边；修复 P004 橙线压 `K3` 顶边并消除 P003 机箱周边跨系统交叉 |
-| **2026-12-12** | **v2.2** | 新增零交叉门禁（`find_ortho_crossings`）；灰阶底图注入 `0.05mm` 极细 PDF 线宽；强制 `METALMODE = 1` 根治缩放汉字乱码 |
-| **2026-12-12** | **v2.1** | 沉淀多轮人工审核红线（P002 DALI 单黑等宽 `cw=18.0`、P003 独立星型+无字密虚线、P005 真 Offset 平行双线、P006 天蓝独立回路+`SCX_LED_START_DOT`）；新增 `AutoCAD视口守护.app` |
+- **运行环境**　装有完整版 AutoCAD 的 Mac、Python 3.11+、`uv`，以及能在这台 Mac 上操作文件和终端的 AI 助手。
+- **项目资料**　准备原始装修 DWG 和已确认的方案 PDF。参照[配置示例](examples/project_spec.example.json)核对楼层、房间、设备与回路。图纸和客户资料留在授权的工作环境中。
+- **出图检查**　按[绘图技能](skill/rigvon-cad-drawing/SKILL.md)提取底图、核对点位和预览布线。先检查线路交叉、压设备、端点、覆盖和版面，再到 AutoCAD 中核对图幅与输出效果，交付前逐页复核。
 
----
+已有成图，只需按图框拆成 PDF 时，可使用 [CAD 批量转 PDF](https://github.com/appleyancheng-art/cad-to-pdf)（Mac 版 AutoCAD 2026）。
+
+<a id="install"></a>
 
 ## 一、首次安装（新电脑只做一次，固定目录防丢失）
 
 > ⚠️ **先确认本机是否已装过**：如果本机已经装过 `rigvon-cad-drawing` Skill（或已存在 `~/rigvon-cad-automation`），**不要重新克隆！** 直接看下方「二、日常画图」或「三、版本更新」。
 
 ### 方式 A：直接让 AI 助手（Codex / Antigravity / Claude / 豆包等）首次安装
-直接复制下面这段话发给 AI（注意已写死永久路径 `~/rigvon-cad-automation`，防止 AI 克隆到临时聊天目录）：
+将下面这段话发给 AI。固定目录可以避免清理临时对话时丢失安装文件。
 > 先检查本机是否已有 `~/rigvon-cad-automation` 或已安装的 `rigvon-cad-drawing` Skill；若尚未安装，请将 `https://github.com/appleyancheng-art/rigvon-cad-automation` 克隆到固定永久目录 `~/rigvon-cad-automation`（严禁克隆到 chats 或 /tmp 临时目录），然后进入该目录执行 `./setup.sh` 完成 Skill、8 种自定义线型、`autocad` MCP 配置与 `--doctor` 体检。
 
 ### 方式 B：终端 2 行首次安装
@@ -53,6 +44,8 @@ cd ~/rigvon-cad-automation && chmod +x setup.sh && ./setup.sh
 
 ---
 
+<a id="draw"></a>
+
 ## 二、日常画图（装过一次就一直直接用，不要重装）
 
 电脑上装过一次后，以后每次画新项目只需把「客户原始装修 `.dwg` + 方案 PDF」发给 AI，并说：
@@ -60,9 +53,11 @@ cd ~/rigvon-cad-automation && chmod +x setup.sh && ./setup.sh
 
 ---
 
-## 三、版本更新（仓库有新日期更新时，原地升级！）
+<a id="upgrade"></a>
 
-当你在本页面顶部看到新的**更新日期 / 版本号**，需要同步升级本地 Skill、母版与脚本时，**不要重新克隆新文件夹**，按下面任一方式原地升级：
+## 三、版本更新（在已安装的目录操作）
+
+先核对[更新日志](CHANGELOG.md)中的版本与变更范围。仅文档更新无需重装。需要同步绘图技能、母版与脚本时，在原目录选择一种方式更新。
 
 ### 方式 A：直接让 AI 助手帮你在原地更新
 > 请不要重新克隆仓库。先查找本机已安装的 `rigvon-cad-automation` 目录（默认 `~/rigvon-cad-automation`，或查看已装 `rigvon-cad-drawing/SKILL.md` 中的仓库路径），进入该目录执行 `git pull --ff-only && ./setup.sh`，跑完 `--doctor` 体检后向我汇报当前最新的版本号与更新日期。
@@ -71,11 +66,11 @@ cd ~/rigvon-cad-automation && chmod +x setup.sh && ./setup.sh
 ```bash
 cd ~/rigvon-cad-automation && git pull --ff-only && ./setup.sh
 ```
-> 注：更新后如果 `CHANGELOG.md` 提示 `autocad-mac-mcp` 或 Skill 有变更，重启一次 AI 客户端即可生效。研发主力机（已使用 `-Source` 私有仓）请直接在研发目录内同步，不要重复克隆本公开分发仓覆盖。
+> 注：更新后如果 `CHANGELOG.md` 提示 `autocad-mac-mcp` 或 Skill 有变更，重启一次 AI 客户端即可生效。已使用研发环境的电脑，请在原研发目录内同步，避免覆盖现有配置。
 
 ---
 
-## 极简纯净目录结构（零研发杂项干扰）
+## 目录与工具
 
 - `skill/rigvon-cad-drawing/`：强约束绘图 Skill（[SKILL.md](skill/rigvon-cad-drawing/SKILL.md)、[drawing-rules.md](skill/rigvon-cad-drawing/references/drawing-rules.md) 与 [39 块+8 线型图鉴](skill/rigvon-cad-drawing/references/scx_symbol_catalog.png)）
 - `templates/`：**39 块合一零缺陷空白母版** `rigvon_scx_standard.dwg`、8 种自定义线型 `rigvon_scx.lin`、39 块实测精确尺寸目录 `scx_native_blocks.json`
@@ -88,3 +83,26 @@ cd ~/rigvon-cad-automation && git pull --ff-only && ./setup.sh
 - `examples/`：[project_spec.example.json](examples/project_spec.example.json)（可直接复制修改的标准项目配置模板，默认 `"routes": {}` 走自动布线）
 - `autocad-mac-mcp/`：深度加固的 Mac AutoCAD MCP 服务（强制原生 `ABC` 键盘免疫豆包/搜狗输入法、中文用户名支持、忽略 macOS 屏幕共享浮标防误超时、自动批准天正/外部参照缺失弹窗、自动检测 AutoCAD 2024–2026、5K/6K 屏幕截图防超限）
 - `tools/autocad_viewport_guard/`：macOS 26/27 原生菜单栏视口守护程序（`AutoCAD视口守护.app`）
+
+## 最近更新记录（按更新日期）
+
+<details>
+<summary>展开版本、日期与技术变更</summary>
+
+| 更新日期 | 版本 | 主要更新内容 |
+| :--- | :---: | :--- |
+| **2026-12-16** | 文档 | 按安装、画图和更新整理入口，增加出图前检查要点，绘图程序与母版未改动。 |
+| **`2026-12-15`** | **`v3.3.4`** | **P008 原生可编辑 `睿光标注`（洋红 ACI `220` + `DIMFXLON=1` 短延伸线 + 闭合全墙到墙/吊顶内框双轴链）+ 1:1 防放大比例守护 + MCP 进程误判修复**：吸收人工校正版 P008 标准，全面改用原生 `_.DIMLINEAR`/`_.DIMTEDIT`（样式 `睿光标注`、ACI `220`、固定 `120mm` 短延伸线、`_ArchTick`、`165mm` 大号清晰字高）替代散装 `LINE+MTEXT`；每间房横纵主链双向闭合「墙→灯→灯→对墙」，回字形吊顶居中灯自动对齐吊顶内框，`<450mm` 自动错开防粘连；`_compute_auto_fit` 锁死 `plan_scale<=1.0` 且写入 `DIMLFAC=1/plan_scale` 根治原生 `DLI` 数值偏大；修复 `server.py` 将 `AutoCAD视口守护.app` 误判为 AutoCAD 本体的 Bug |
+| **2026-12-14** | **v3.3.3** | **P008 全灯具 100% X/Y 完整定位标尺 + 成品统一命名 `（项目名称）KNX智能施工图` + 动态块隐藏图元过滤（根治底图家具重影）+ P003 跨系统交叉检测**：`scx_project_runner.py` 全面升级 `compute_p008_complete_dims()`（真实结构墙 + `plan∩ceil` 双线隔墙、门洞桥接、2D 避障零压字，确保 100% 全部灯具具备墙到灯与灯间距 X/Y 双轴定位）；成品文件统一命名 `<项目名称>KNX智能施工图.dwg/.pdf`；`extract_orig_dwg.py` 自动过滤动态块 `DXF 60=1` 隐藏图元消除床具重影；门禁 1 新增 `P003_CROSS_SYS` 跨系统交叉检测 |
+| **2026-12-14** | **v3.3.2** | **AI 自绘新图块自动入库回传云端 + 49 块母版（新增惠风 K19 & Thinka）+ RGBW 五芯线 + 独立 220V 预留强电 + 高亮 CAT6 与平行间距加固**：新增 `SCX_MOD_HUIFENG_K19`（惠风 K19 空调模块）与 `SCX_MOD_THINKA`（Thinka HomeKit 网关）升级至 49 块母版与 5×10 图鉴，并确立「AI 自绘新图块自动烘焙并同步云端」团队共享闭环；P006 新增 RGBW 彩光洋红五芯线（`RVV 5*1.0`）；新增 `aux_220v_devices` 支持 iPad/HomePod 独立 220V 强电预留（P003 不挂 KNX、P004 强电箱直供）；P002 支持动态 5–7 模块系统图；P003 CAT6 改高亮青色 `ACI 4` 并加大平行干线间距防重合 |
+| **2026-12-13** | **v3.3.1** | **启动自动核对云端版本更新 + 47 块母版升级 + 窗帘贴墙角 & 直线灯带端点硬吸附 + 外来 DWG 弹窗放行**：`setup.sh --check-update` 每次画图前自动对比云端 GitHub 版本，有新版自动原地拉取并同步 Skill；新增 `ABB DG/S 2.64.1.1`、`HDL M/GWASC.1`、`中虹 KNX VRF` 三款导轨模块升级至 47 块母版与 5×9 图鉴；确立窗帘电机贴窗帘盒左/右端墙角规范；直线灯带自动强制物理端头（`p1`/`p2`）接线且三芯线防共线压红线；MCP 补全 Mac AutoCAD 顶层「打开 - 外来 DWG 文件」弹窗自动审批，优化 P002 双通道 DALI 与 P009 网线标注 |
+| **2026-12-13** | **v3.3** | **全套 1/2/3/4/6/8 键正方形 KNX 面板重绘 + 面板 0.0 mm 贴墙吸附 + 缺省图标先询问后自绘协议**：按 86 型金属边框产品风格统一重绘 `SCX_KNX_PANEL_1/2/3/4/6/8`（全系 `120×120` 正方形）并升级 44 块母版与图鉴；P002/P003 图例与布点全系支持 1–8 键；`extract_orig_dwg.py` 导出 `wall_segments` + `scx_project_runner.py` 新增 `_snap_panels_to_walls()` 实现面板 0.0 mm 紧贴室内墙面防浮空防骑墙；Skill 写入高阶模型缺省图标「先询问、后按风格矢量自绘」规范 |
+| **2026-12-13** | **v3.2** | **全量落地 60 射灯外测 15 项升级（#01–#15）**：`cad_engine.py` 多行 staged `.lsp` 写盘（1000+ 图元 3s 告别 120s 超时）；`orig_center` 自动从 `meta_json` 回退 + 实机 **Gate 6（`EXTMIN/EXTMAX`）** 杜绝底图漂移；非均匀精确端口网格 + 末端波折拉直（`0` 波折）+ 方位角单调星型扇出 + 短回路优先多侧溢出 + 拦截单线 180° 自重叠；P007 补齐 `K` 检修口与天蓝回路；P008 改灰阶底图防撞黄并支持防跨墙标注；P002 省略 `4键面板×0`；`extract_orig_dwg.py` 新增 `--crop-walls`/`--exclude-layers` 与 `IMAGE/OLE2FRAME` 捕获；新增 **`--keep-orig-icons` 保留原图图标模式**、**P009 全屋网络与监控弱电布线专页**、`--no-pdf` 与 `setup.sh` 自动刷新旧 MCP 路径 |
+| **2026-12-13** | **v3.1** | **全面吸收外部两台 Mac（Codex + 豆包）实战复盘**：新增全自动零交叉避障正交布线器 `engine/scx_auto_router.py`（50 射灯 0.12s 自动出图）；升级为五门禁硬质检；修复 `extract_orig_dwg.py` 空底图；P001 真实宽度自动 1–3 排换行；P003–P008 自动居中缩放；MCP 忽略屏幕共享浮标并自动批准天正/外部参照弹窗；全命令强制 `--python ">=3.11"` |
+| **2026-12-12** | **v3.0.1** | 补全跨 Agent 防重复克隆、强制永久目录 `~/rigvon-cad-automation`、一键原地更新（`git pull --ff-only && ./setup.sh`）及豆包终端直跑免卡原生 MCP 指引 |
+| **2026-12-12** | **v3.0** | **分发版与研发环境分开维护**；39 块合一零缺陷母版开箱即用 + 39 块可视化图鉴；新增通用客户原图提取器 `extract_orig_dwg.py`（带 500/1000mm 坐标网格图）与配置驱动出图器 `scx_project_runner.py`；MCP 根治豆包/搜狗等中文输入法吞字符与中文用户名兼容问题；`setup.sh` 支持跨 Agent 一键安装、自动写入 Codex MCP 与 `--doctor` 体检 |
+| **2026-12-12** | **v2.3** | 新增线与非目标设备避障门禁（`find_wire_device_overlaps`）与端点贴合门禁（`find_endpoint_gaps`）；实测全部图块真实边界实现 0.00mm 贴边；修复 P004 橙线压 `K3` 顶边并消除 P003 机箱周边跨系统交叉 |
+| **2026-12-12** | **v2.2** | 新增零交叉门禁（`find_ortho_crossings`）；灰阶底图注入 `0.05mm` 极细 PDF 线宽；强制 `METALMODE = 1` 根治缩放汉字乱码 |
+| **2026-12-12** | **v2.1** | 沉淀多轮人工审核红线（P002 DALI 单黑等宽 `cw=18.0`、P003 独立星型+无字密虚线、P005 真 Offset 平行双线、P006 天蓝独立回路+`SCX_LED_START_DOT`）；新增 `AutoCAD视口守护.app` |
+
+</details>

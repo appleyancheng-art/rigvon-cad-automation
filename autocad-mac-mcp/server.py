@@ -172,7 +172,7 @@ def _ensure(path: str) -> str:
 
 
 def _running() -> bool:
-    return subprocess.run(["pgrep", "-f", "AutoCAD.*\\.app/Contents/MacOS/AutoCAD"], capture_output=True).returncode == 0
+    return subprocess.run(["pgrep", "-f", r"AutoCAD 20[0-9][0-9]\.app/Contents/MacOS/AutoCAD($| )"], capture_output=True).returncode == 0
 
 
 def _frontmost() -> str:

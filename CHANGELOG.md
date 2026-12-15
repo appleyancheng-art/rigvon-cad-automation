@@ -4,6 +4,17 @@
 
 ---
 
+## [v3.3.4] - 2026-12-15
+
+- **全面吸收人工校正版 P008 灯具定位图标准：原生可编辑 AutoCAD `DIMENSION`（`睿光标注` · 洋红 ACI `220` · 闭合全墙到墙链）**：
+  - `engine/scx_builder.py` 新增 `ensure_dimstyle_rigvon()` 与 `add_linear_dim()`，彻底告别旧版不可联动的散装 `LINE + MTEXT`，全面改用原生 AutoCAD `_.DIMLINEAR` + `_.DIMTEDIT` 生成 100% 可拖拽编辑的真 `DIMENSION` 图元；
+  - 完整沉淀 **`睿光标注`** 标准标注样式：图层 `SCX-标注-灯具定位` 升级高对比洋红玫红 **ACI `220`**（黑底 CAD 与白底 A3 PDF 均醒目）、**`DIMFXLON=1` + `DIMFXL=4.0`（`120mm` 固定短延伸线杜绝长腿穿插）**、`_ArchTick` 45° 建筑斜杠、`DIMTXT=5.5×30=165mm`（A3 打印约 `2.6mm` 国标可读字高）、整数毫米 `DIMDEC=0`；
+  - `engine/scx_project_runner.py` 升级 `compute_p008_complete_dims()`：**每间房横向/纵向主链均闭合「墙 → 灯 → 灯 → 对侧墙」** 便于电工双向校核居中与误差，开放区域同排（`<=34mm`）自然拉通为一条 `DIMCONTINUE` 式共线通长链，回字形吊顶内框居中灯具自动识别闭合吊顶内框边线闭环定位，门垛桥接阈值放宽至 `>=120mm` 防卫生间窄门洞跨房，`<450mm` 紧密连续标尺自动经原生 `DIMTEDIT` 错落排布彻底杜绝 `350350` 粘连。
+- **彻底根治中小户型缩放 `>1.0` 导致原生标注数值偏大的比例陷阱**：
+  - `engine/scx_project_runner.py` 的 `_compute_auto_fit()` 将缩放上限锁死为 **`<= 1.0`**（中小户型严格保持 Modelspace **1:1 真实毫米**入框，绝不放大至 `1.129×`）；同时 `睿光标注` 自动写入 **`DIMLFAC = 1.0 / plan_scale`**，哪怕超大别墅缩小至 `0.75×`，现场或设计师在 AutoCAD 中直接用 `DLI` 测量仍 100% 输出真实毫米。
+- **修复 `autocad-mac-mcp/server.py` 将 `AutoCAD视口守护.app` 误判为 AutoCAD 本体的隐藏 Bug**：
+  - 收紧 `_running()` 进程匹配正则为 `AutoCAD 20[0-9][0-9]\.app/Contents/MacOS/AutoCAD($| )`，确保安装菜单栏视口守护程序后、AutoCAD 未启动时 MCP 仍能正常自动拉起 AutoCAD 2026。
+
 ## [v3.3.3] - 2026-12-14
 
 - **P008 灯具定位图升级 100% 全灯具 X/Y 双轴完整标尺（墙到灯 + 灯间距、零漏标、零重叠）**：

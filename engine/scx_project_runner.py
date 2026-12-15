@@ -383,10 +383,12 @@ class ScxProjectContext:
         rh = max(1000.0, ry1 - ry0)
         rmx, rmy = 0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1)
 
-        # Available interior width/height with generous padding for outer dims & wires
+        # Available interior width/height with generous padding for outer dims & wires.
+        # v3.3.4 CRITICAL SCALE RULE: NEVER zoom an apartment UP above 1.0! Keep standard flats true 1:1 mm
+        # in Modelspace (and compensate scaled-down villas automatically via DIMLFAC = 1.0 / plan_s)!
         avail_w = (SAFE_XMAX - SAFE_XMIN) - 1800.0  # ~14800mm
         avail_h = (SAFE_YMAX - SAFE_YMIN) - 2200.0  # ~15500mm
-        max_safe_s = round(min(avail_w / rw, avail_h / rh, 1.15), 3)
+        max_safe_s = round(min(avail_w / rw, avail_h / rh, 1.0), 3)
 
         auto_mode = proj.get("auto_fit", True)
         req_s = proj.get("plan_scale")
@@ -1532,6 +1534,30 @@ def _detect_shared_double_line_partitions(
     return extra
 
 
+def _extract_cove_only_borders(
+    plan_segs: list[tuple[float, float, float, float]],
+    ceil_segs: list[tuple[float, float, float, float]],
+    min_len: float = 1400.0,
+) -> tuple[list[tuple[float, float, float, float]], list[tuple[float, float, float, float]]]:
+    """Extract ceiling-only recessed tray/cove border segments (present in ceil_segs, absent from plan_segs)."""
+    if not ceil_segs:
+        return [], []
+    p_vs = [(0.5 * (s[0] + s[2]), min(s[1], s[3]), max(s[1], s[3])) for s in (plan_segs or []) if abs(s[0] - s[2]) < 8.0 and abs(s[3] - s[1]) >= 400.0]
+    p_hs = [(0.5 * (s[1] + s[3]), min(s[0], s[2]), max(s[0], s[2])) for s in (plan_segs or []) if abs(s[1] - s[3]) < 8.0 and abs(s[2] - s[0]) >= 400.0]
+    cove_v: list[tuple[float, float, float, float]] = []
+    cove_h: list[tuple[float, float, float, float]] = []
+    for s in ceil_segs:
+        if abs(s[0] - s[2]) < 8.0 and abs(s[3] - s[1]) >= min_len:
+            cx, a1, a2 = 0.5 * (s[0] + s[2]), min(s[1], s[3]), max(s[1], s[3])
+            if not any(abs(cx - px) <= 30.0 and (min(a2, pa2) - max(a1, pa1)) >= 600.0 for px, pa1, pa2 in p_vs):
+                cove_v.append((cx, a1, cx, a2))
+        elif abs(s[1] - s[3]) < 8.0 and abs(s[2] - s[0]) >= min_len:
+            cy, a1, a2 = 0.5 * (s[1] + s[3]), min(s[0], s[2]), max(s[0], s[2])
+            if not any(abs(cy - py) <= 30.0 and (min(a2, pa2) - max(a1, pa1)) >= 600.0 for py, pa1, pa2 in p_hs):
+                cove_h.append((a1, cy, a2, cy))
+    return cove_v, cove_h
+
+
 def compute_p008_complete_dims(
     fixtures: list[tuple[float, float]],
     wall_segs: list[tuple[float, float, float, float]],
@@ -1539,7 +1565,14 @@ def compute_p008_complete_dims(
     plan_segs: list[tuple[float, float, float, float]] | None = None,
     ceil_segs: list[tuple[float, float, float, float]] | None = None,
 ) -> tuple[list[dict], dict]:
-    """Compute 100%-coverage X & Y wall-to-lamp AND lamp-to-lamp dimensions with zero text overlaps (v3.3.3)."""
+    """Compute human-calibrated v3.3.4 P008 closed wall-to-wall X & Y lighting dimensions for native AutoCAD DIMENSIONs.
+
+    Features:
+      - Closed wall-to-wall continuous collinear chains (Wall_A -> L0 -> ... -> Lk -> Wall_B) for site self-check
+      - Tray/cove inner-border anchoring for fixtures centered strictly inside a closed recessed ceiling tray
+      - Doorway bridging (including short >=120mm jambs) so lamps never chain across room doorways
+      - Automatic narrow-segment (<450mm) alternate-side text stagger (zero '350350' crowding!)
+    """
     n_fix = len(fixtures)
     if n_fix == 0:
         return [], {"total_fixtures": 0, "total_dims": 0, "miss_x": [], "miss_y": [], "text_overlaps": 0}
@@ -1550,6 +1583,9 @@ def compute_p008_complete_dims(
 
     v_walls = [s for s in all_walls if abs(s[0] - s[2]) < 8.0 and abs(s[3] - s[1]) >= 240.0]
     h_walls = [s for s in all_walls if abs(s[1] - s[3]) < 8.0 and abs(s[2] - s[0]) >= 240.0]
+    v_jambs = [s for s in all_walls if abs(s[0] - s[2]) < 8.0 and abs(s[3] - s[1]) >= 120.0]
+    h_jambs = [s for s in all_walls if abs(s[1] - s[3]) < 8.0 and abs(s[2] - s[0]) >= 120.0]
+    cove_v, cove_h = _extract_cove_only_borders(plan_segs or [], ceil_segs or [])
 
     def _bridge_v(ws: list[tuple[float, float, float, float]], max_door: float = 1150.0):
         out = list(ws)
@@ -1581,8 +1617,8 @@ def compute_p008_complete_dims(
                         out.append((lo, ym, hi, ym))
         return out
 
-    v_barriers = _bridge_v(v_walls)
-    h_barriers = _bridge_h(h_walls)
+    v_barriers = _bridge_v(v_jambs)
+    h_barriers = _bridge_h(h_jambs)
 
     def crosses_v_wall(x1: float, x2: float, y: float, pad_x: float = 65.0, include_doors: bool = False) -> bool:
         lo, hi = min(x1, x2) + pad_x, max(x1, x2) - pad_x
@@ -1602,8 +1638,22 @@ def compute_p008_complete_dims(
                 return True
         return False
 
-    def nearest_v_wall(fx: float, fy: float, side: str) -> tuple[float, float, float, int] | None:
-        for tier, (span_tol, max_d) in enumerate(((110.0, 6800.0), (480.0, 3600.0), (1500.0, 7500.0)), start=1):
+    def is_inside_ceiling_tray(fx: float, fy: float) -> tuple[bool, float | None, float | None]:
+        if not cove_v or not cove_h:
+            return False, None, None
+        c_l = [wx for wx, wy1, _, wy2 in cove_v if wy1 <= fy <= wy2 and 250.0 <= (fx - wx) <= 4200.0 and not crosses_v_wall(wx, fx, fy, include_doors=True)]
+        c_r = [wx for wx, wy1, _, wy2 in cove_v if wy1 <= fy <= wy2 and 250.0 <= (wx - fx) <= 4200.0 and not crosses_v_wall(wx, fx, fy, include_doors=True)]
+        c_t = [wy for wx1, wy, wx2, _ in cove_h if wx1 <= fx <= wx2 and 350.0 <= (wy - fy) <= 2600.0 and not crosses_h_wall(wy, fy, fx, include_doors=True)]
+        c_b = [wy for wx1, wy, wx2, _ in cove_h if wx1 <= fx <= wx2 and 350.0 <= (fy - wy) <= 2600.0 and not crosses_h_wall(wy, fy, fx, include_doors=True)]
+        if c_l and c_r and c_t and c_b:
+            near_t, near_b = min(c_t), max(c_b)
+            t_outer = max(y for y in c_t if y <= near_t + 180.0)
+            b_outer = min(y for y in c_b if y >= near_b - 180.0)
+            return True, t_outer, b_outer
+        return False, None, None
+
+    def nearest_v_wall(fx: float, fy: float, side: str, max_d_cap: float = 6800.0) -> tuple[float, float, float, int] | None:
+        for tier, (span_tol, max_d) in enumerate(((110.0, max_d_cap), (650.0, min(3600.0, max_d_cap)), (1400.0, max_d_cap)), start=1):
             cands = []
             for wx, wy1, _, wy2 in v_walls:
                 ylo, yhi = min(wy1, wy2), max(wy1, wy2)
@@ -1616,8 +1666,8 @@ def compute_p008_complete_dims(
                 return wx_b, d_b, ry_b, tier
         return None
 
-    def nearest_h_wall(fx: float, fy: float, side: str) -> tuple[float, float, float, int] | None:
-        for tier, (span_tol, max_d) in enumerate(((110.0, 6800.0), (480.0, 3600.0), (1500.0, 7500.0)), start=1):
+    def nearest_h_wall(fx: float, fy: float, side: str, max_d_cap: float = 6800.0) -> tuple[float, float, float, int] | None:
+        for tier, (span_tol, max_d) in enumerate(((110.0, max_d_cap), (650.0, min(3600.0, max_d_cap)), (1400.0, max_d_cap)), start=1):
             cands = []
             for wx1, wy, wx2, _ in h_walls:
                 xlo, xhi = min(wx1, wx2), max(wx1, wx2)
@@ -1633,30 +1683,10 @@ def compute_p008_complete_dims(
     def _wall_rank(res: tuple[float, float, float, int], bias: float = 0.0) -> float:
         return res[1] + (0.0 if res[3] == 1 else (1150.0 if res[3] == 2 else 2800.0)) + bias
 
-    def best_v_wall(fx: float, fy: float) -> tuple[str, float, float, float, int] | None:
-        wl, wr = nearest_v_wall(fx, fy, "L"), nearest_v_wall(fx, fy, "R")
-        if wl and wr:
-            return ("L", *wl) if _wall_rank(wl, -250.0) <= _wall_rank(wr, 0.0) else ("R", *wr)
-        if wl:
-            return ("L", *wl)
-        if wr:
-            return ("R", *wr)
-        return None
-
-    def best_h_wall(fx: float, fy: float) -> tuple[str, float, float, float, int] | None:
-        wt, wb = nearest_h_wall(fx, fy, "T"), nearest_h_wall(fx, fy, "B")
-        if wt and wb:
-            return ("T", *wt) if _wall_rank(wt, -150.0) <= _wall_rank(wb, 0.0) else ("B", *wb)
-        if wt:
-            return ("T", *wt)
-        if wb:
-            return ("B", *wb)
-        return None
-
     indexed = list(enumerate(fixtures))
     rows: list[list[tuple[int, tuple[float, float]]]] = []
     for item in sorted(indexed, key=lambda t: (t[1][1], t[1][0])):
-        if not rows or abs(item[1][1] - rows[-1][0][1][1]) > 22.0:
+        if not rows or abs(item[1][1] - rows[-1][0][1][1]) > 34.0:
             rows.append([item])
         else:
             rows[-1].append(item)
@@ -1667,7 +1697,7 @@ def compute_p008_complete_dims(
         cur = [row[0]]
         for nxt in row[1:]:
             p0, p1 = cur[-1][1], nxt[1]
-            if (p1[0] - p0[0]) <= 4200.0 and not crosses_v_wall(p0[0], p1[0], 0.5 * (p0[1] + p1[1]), include_doors=True):
+            if (p1[0] - p0[0]) <= 3600.0 and not crosses_v_wall(p0[0], p1[0], 0.5 * (p0[1] + p1[1]), include_doors=True):
                 cur.append(nxt)
             else:
                 h_chains.append(cur); cur = [nxt]
@@ -1675,7 +1705,7 @@ def compute_p008_complete_dims(
 
     cols: list[list[tuple[int, tuple[float, float]]]] = []
     for item in sorted(indexed, key=lambda t: (t[1][0], t[1][1])):
-        if not cols or abs(item[1][0] - cols[-1][0][1][0]) > 22.0:
+        if not cols or abs(item[1][0] - cols[-1][0][1][0]) > 34.0:
             cols.append([item])
         else:
             cols[-1].append(item)
@@ -1686,7 +1716,7 @@ def compute_p008_complete_dims(
         cur = [col[0]]
         for nxt in col[1:]:
             p0, p1 = cur[-1][1], nxt[1]
-            if (p1[1] - p0[1]) <= 4200.0 and not crosses_h_wall(p0[1], p1[1], 0.5 * (p0[0] + p1[0]), include_doors=True):
+            if (p1[1] - p0[1]) <= 3600.0 and not crosses_h_wall(p0[1], p1[1], 0.5 * (p0[0] + p1[0]), include_doors=True):
                 cur.append(nxt)
             else:
                 v_chains.append(cur); cur = [nxt]
@@ -1695,6 +1725,8 @@ def compute_p008_complete_dims(
     fix_to_hc = {idx_f: cid for cid, ch in enumerate(h_chains) for idx_f, _ in ch}
     fix_to_vc = {idx_f: cid for cid, ch in enumerate(v_chains) for idx_f, _ in ch}
 
+    TH_SHEET = 165.0  # Matches DIMSTYLE '睿光标注' (DIMTXT=5.5 * DIMSCALE=30 = 165mm, ~2.6mm on A3)
+    TXT_OFF = 112.0 / max(0.5, plan_s)
     fix_boxes = [(fx - 105.0, fy - 105.0, fx + 105.0, fy + 105.0) for fx, fy in fixtures]
     text_boxes: list[tuple[float, float, float, float]] = []
     dim_lines_h: list[tuple[float, float, float]] = []
@@ -1703,19 +1735,19 @@ def compute_p008_complete_dims(
     def _ov(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
         return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
 
-    def text_box_for(orient: str, tx: float, ty: float, val: str, th: float) -> tuple[float, float, float, float]:
+    def text_box_for(orient: str, tx: float, ty: float, val: str, th: float = TH_SHEET) -> tuple[float, float, float, float]:
         k = 1.0 / max(0.5, plan_s)
-        hl, hh = (0.38 * len(val) + 0.35) * th * k, 0.68 * th * k
+        hl, hh = (0.34 * len(val) + 0.25) * th * k, 0.58 * th * k
         return (tx - hl, ty - hh, tx + hl, ty + hh) if orient == "H" else (tx - hh, ty - hl, tx + hh, ty + hl)
 
     def box_penalty(bx: tuple[float, float, float, float], anchor_xy: tuple[float, float] | None = None) -> float:
         pen = 0.0
         for tb in text_boxes:
             if _ov(bx, tb):
-                pen += 1000.0
+                pen += 1200.0
         for fb in fix_boxes:
             if _ov(bx, fb):
-                pen += 400.0
+                pen += 350.0
         if anchor_xy is not None:
             cx, cy = 0.5 * (bx[0] + bx[2]), 0.5 * (bx[1] + bx[3])
             if crosses_v_wall(anchor_xy[0], cx, cy, pad_x=10.0):
@@ -1724,16 +1756,16 @@ def compute_p008_complete_dims(
                 pen += 800.0
         for wx, wy1, _, wy2 in v_walls:
             if bx[0] < wx < bx[2] and bx[1] < max(wy1, wy2) and bx[3] > min(wy1, wy2):
-                pen += 85.0
+                pen += 70.0
         for wx1, wy, wx2, _ in h_walls:
             if bx[1] < wy < bx[3] and bx[0] < max(wx1, wx2) and bx[2] > min(wx1, wx2):
-                pen += 85.0
+                pen += 70.0
         for dx1, dx2, dy in dim_lines_h:
             if bx[1] < dy < bx[3] and bx[0] < max(dx1, dx2) and bx[2] > min(dx1, dx2):
-                pen += 60.0
+                pen += 140.0
         for dy1, dy2, dx in dim_lines_v:
             if bx[0] < dx < bx[2] and bx[1] < max(dy1, dy2) and bx[3] > min(dy1, dy2):
-                pen += 60.0
+                pen += 140.0
         return pen
 
     def line_penalty_h(x1: float, x2: float, ly: float, y_base: float) -> float:
@@ -1742,14 +1774,14 @@ def compute_p008_complete_dims(
         if crosses_h_wall(y_base, ly, 0.5 * (lo + hi), pad_y=20.0, include_doors=True):
             pen += 750.0
         for wx1, wy, wx2, _ in h_walls:
-            if abs(wy - ly) < 65.0 and lo < max(wx1, wx2) and hi > min(wx1, wx2):
+            if abs(wy - ly) < 75.0 and lo < max(wx1, wx2) and hi > min(wx1, wx2):
                 pen += 300.0
         for fx, fy in fixtures:
             if lo + 30.0 < fx < hi - 30.0 and abs(fy - ly) < 95.0:
                 pen += 250.0
         for dx1, dx2, dy in dim_lines_h:
-            if abs(dy - ly) < 90.0 and lo < max(dx1, dx2) and hi > min(dx1, dx2):
-                pen += 200.0
+            if abs(dy - ly) < 120.0 and lo < max(dx1, dx2) and hi > min(dx1, dx2):
+                pen += 250.0
         return pen
 
     def line_penalty_v(y1: float, y2: float, lx: float, x_base: float) -> float:
@@ -1758,14 +1790,14 @@ def compute_p008_complete_dims(
         if crosses_v_wall(x_base, lx, 0.5 * (lo + hi), pad_x=20.0, include_doors=True):
             pen += 750.0
         for wx, wy1, _, wy2 in v_walls:
-            if abs(wx - lx) < 65.0 and lo < max(wy1, wy2) and hi > min(wy1, wy2):
+            if abs(wx - lx) < 75.0 and lo < max(wy1, wy2) and hi > min(wy1, wy2):
                 pen += 300.0
         for fx, fy in fixtures:
             if lo + 30.0 < fy < hi - 30.0 and abs(fx - lx) < 95.0:
                 pen += 250.0
         for dy1, dy2, dx in dim_lines_v:
-            if abs(dx - lx) < 90.0 and lo < max(dy1, dy2) and hi > min(dy1, dy2):
-                pen += 200.0
+            if abs(dx - lx) < 120.0 and lo < max(dy1, dy2) and hi > min(dy1, dy2):
+                pen += 250.0
         return pen
 
     dims: list[dict] = []
@@ -1777,35 +1809,43 @@ def compute_p008_complete_dims(
         if not clean_segs:
             return
         ax1, ax2 = min(min(s[0], s[2]) for s in clean_segs), max(max(s[0], s[2]) for s in clean_segs)
-        best_off, best_sc = 230.0, 1e12
-        for cand_off in (230.0, -230.0, 360.0, -360.0, 500.0, -500.0, 650.0, -650.0):
-            ly_t, sgn_t = y_base + cand_off, (1.0 if cand_off > 0 else -1.0)
+        best_off, best_sc = 220.0, 1e12
+        for cand_off in (220.0, -220.0, 340.0, -340.0, 480.0, -480.0, 620.0, -620.0):
+            ly_t = y_base + cand_off
             sc = abs(cand_off) * 0.08 + line_penalty_h(ax1, ax2, ly_t, y_base)
             for idx_s, (x1, _, x2, _, _) in enumerate(clean_segs):
                 d = round(abs(x2 - x1))
-                th = 74.0 if d < 380 else 86.0
                 mx = 0.5 * (x1 + x2)
-                ty = ly_t + (82.0 if not (d < 380 and idx_s % 2 == 1) else -82.0) * sgn_t
-                sc += box_penalty(text_box_for("H", mx, ty, str(d), th), (mx, ly_t))
+                ty = ly_t + (TXT_OFF if not (d < 450 and idx_s % 2 == 1) else -TXT_OFF)
+                sc += box_penalty(text_box_for("H", mx, ty, str(d)), (mx, ly_t))
             if sc < best_sc:
                 best_sc, best_off = sc, cand_off
-        ly, sgn = y_base + best_off, (1.0 if best_off > 0 else -1.0)
+        ly = y_base + best_off
         dim_lines_h.append((ax1, ax2, ly))
         for idx_s, (x1, y1, x2, y2, is_w) in enumerate(clean_segs):
             d = round(abs(x2 - x1))
-            val, th, mx = str(d), (74.0 if d < 380 else 86.0), 0.5 * (x1 + x2)
+            val, mx = str(d), 0.5 * (x1 + x2)
+            default_pt = (mx, ly + TXT_OFF)
             cpts = [
-                (mx, ly + 82.0 * sgn), (mx, ly - 82.0 * sgn),
-                (mx, ly + 175.0 * sgn), (mx, ly - 175.0 * sgn),
-                (mx + 140.0, ly + 82.0 * sgn), (mx - 140.0, ly + 82.0 * sgn),
-                (mx + 140.0, ly - 82.0 * sgn), (mx - 140.0, ly - 82.0 * sgn),
-                (mx, ly + 265.0 * sgn), (mx, ly - 265.0 * sgn),
+                default_pt, (mx, ly - TXT_OFF),
+                (mx, ly + 2.2 * TXT_OFF), (mx, ly - 2.2 * TXT_OFF),
+                (mx + 180.0, ly + TXT_OFF), (mx - 180.0, ly + TXT_OFF),
+                (mx + 180.0, ly - TXT_OFF), (mx - 180.0, ly - TXT_OFF),
             ]
-            if d < 380 and idx_s % 2 == 1:
-                cpts[0], cpts[1] = cpts[1], cpts[0]
-            tx, ty = min(cpts, key=lambda pt: box_penalty(text_box_for("H", pt[0], pt[1], val, th), (mx, ly)) + 0.02 * (abs(pt[0] - mx) + abs(pt[1] - ly)))
-            text_boxes.append(text_box_for("H", tx, ty, val, th))
-            dims.append({"orient": "H", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "line_coord": ly, "tx": tx, "ty": ty, "val": val, "h": th, "is_wall": is_w})
+            prefer_alt = (d < 450 and idx_s % 2 == 1)
+            tx, ty = min(
+                cpts,
+                key=lambda pt: box_penalty(text_box_for("H", pt[0], pt[1], val), (mx, ly))
+                + 0.12 * abs(pt[0] - mx) + 0.04 * abs(pt[1] - ly)
+                + (25.0 if (prefer_alt and pt[1] > ly) else (12.0 if ((not prefer_alt) and pt[1] < ly) else 0.0)),
+            )
+            custom_txt = (abs(tx - default_pt[0]) > 5.0 or abs(ty - default_pt[1]) > 5.0)
+            text_boxes.append(text_box_for("H", tx, ty, val))
+            dims.append({
+                "orient": "H", "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                "line_coord": ly, "tx": tx, "ty": ty, "custom_txt": custom_txt,
+                "val": val, "h": TH_SHEET, "is_wall": is_w,
+            })
 
     def emit_v_segs(segs_y: list[tuple[float, float, float, float, bool]], x_base: float) -> None:
         clean_segs = [s for s in segs_y if round(abs(s[3] - s[1])) >= 40]
@@ -1813,36 +1853,44 @@ def compute_p008_complete_dims(
             return
         ay1, ay2 = min(min(s[1], s[3]) for s in clean_segs), max(max(s[1], s[3]) for s in clean_segs)
         best_off, best_sc = -230.0, 1e12
-        for cand_off in (-230.0, 230.0, -360.0, 360.0, -500.0, 500.0, -650.0, 650.0):
-            lx_t, sgn_t = x_base + cand_off, (-1.0 if cand_off < 0 else 1.0)
+        for cand_off in (-230.0, 230.0, -360.0, 360.0, -500.0, 500.0, -640.0, 640.0):
+            lx_t = x_base + cand_off
             sc = abs(cand_off) * 0.08 + line_penalty_v(ay1, ay2, lx_t, x_base)
             for idx_s, (_, y1, _, y2, _) in enumerate(clean_segs):
                 d = round(abs(y2 - y1))
-                th = 74.0 if d < 380 else 86.0
                 my = 0.5 * (y1 + y2)
-                tx = lx_t + (82.0 if not (d < 380 and idx_s % 2 == 1) else -82.0) * sgn_t
-                sc += box_penalty(text_box_for("V", tx, my, str(d), th), (lx_t, my))
+                tx = lx_t + (-TXT_OFF if not (d < 450 and idx_s % 2 == 1) else TXT_OFF)
+                sc += box_penalty(text_box_for("V", tx, my, str(d)), (lx_t, my))
             if sc < best_sc:
                 best_sc, best_off = sc, cand_off
-        lx, sgn = x_base + best_off, (-1.0 if best_off < 0 else 1.0)
+        lx = x_base + best_off
         dim_lines_v.append((ay1, ay2, lx))
         for idx_s, (x1, y1, x2, y2, is_w) in enumerate(clean_segs):
             d = round(abs(y2 - y1))
-            val, th, my = str(d), (74.0 if d < 380 else 86.0), 0.5 * (y1 + y2)
+            val, my = str(d), 0.5 * (y1 + y2)
+            default_pt = (lx - TXT_OFF, my)
             cpts = [
-                (lx + 82.0 * sgn, my), (lx - 82.0 * sgn, my),
-                (lx + 175.0 * sgn, my), (lx - 175.0 * sgn, my),
-                (lx + 82.0 * sgn, my + 140.0), (lx + 82.0 * sgn, my - 140.0),
-                (lx - 82.0 * sgn, my + 140.0), (lx - 82.0 * sgn, my - 140.0),
-                (lx + 265.0 * sgn, my), (lx - 265.0 * sgn, my),
+                default_pt, (lx + TXT_OFF, my),
+                (lx - 2.2 * TXT_OFF, my), (lx + 2.2 * TXT_OFF, my),
+                (lx - TXT_OFF, my + 180.0), (lx - TXT_OFF, my - 180.0),
+                (lx + TXT_OFF, my + 180.0), (lx + TXT_OFF, my - 180.0),
             ]
-            if d < 380 and idx_s % 2 == 1:
-                cpts[0], cpts[1] = cpts[1], cpts[0]
-            tx, ty = min(cpts, key=lambda pt: box_penalty(text_box_for("V", pt[0], pt[1], val, th), (lx, my)) + 0.02 * (abs(pt[0] - lx) + abs(pt[1] - my)))
-            text_boxes.append(text_box_for("V", tx, ty, val, th))
-            dims.append({"orient": "V", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "line_coord": lx, "tx": tx, "ty": ty, "val": val, "h": th, "is_wall": is_w})
+            prefer_alt = (d < 450 and idx_s % 2 == 1)
+            tx, ty = min(
+                cpts,
+                key=lambda pt: box_penalty(text_box_for("V", pt[0], pt[1], val), (lx, my))
+                + 0.12 * abs(pt[1] - my) + 0.04 * abs(pt[0] - lx)
+                + (25.0 if (prefer_alt and pt[0] < lx) else (12.0 if ((not prefer_alt) and pt[0] > lx) else 0.0)),
+            )
+            custom_txt = (abs(tx - default_pt[0]) > 5.0 or abs(ty - default_pt[1]) > 5.0)
+            text_boxes.append(text_box_for("V", tx, ty, val))
+            dims.append({
+                "orient": "V", "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                "line_coord": lx, "tx": tx, "ty": ty, "custom_txt": custom_txt,
+                "val": val, "h": TH_SHEET, "is_wall": is_w,
+            })
 
-    # Phase 1: Multi-lamp horizontal chains
+    # Phase 1: Multi-lamp horizontal chains (CLOSED BOTH WALLS: Wall_L -> L0 -> ... -> Lk -> Wall_R)
     drawn_h_ys: dict[tuple[int, ...], list[float]] = {}
     for ch in sorted([c for c in h_chains if len(c) >= 2], key=lambda c: -c[0][1][1]):
         vc_sig = tuple(fix_to_vc[i] for i, _ in ch)
@@ -1852,16 +1900,13 @@ def compute_p008_complete_dims(
             continue
         p_first, p_last = ch[0][1], ch[-1][1]
         wl, wr = nearest_v_wall(p_first[0], p_first[1], "L"), nearest_v_wall(p_last[0], p_last[1], "R")
-        use_left = (_wall_rank(wl, -300.0) <= _wall_rank(wr, 0.0)) if (wl and wr) else bool(wl)
         segs_x: list[tuple[float, float, float, float, bool]] = []
-        if use_left and wl:
+        if wl and (wl[1] <= 2600.0 or not wr):
             segs_x.append((wl[0], wl[2], p_first[0], p_first[1], True))
         for a, b in zip(ch, ch[1:]):
             segs_x.append((a[1][0], a[1][1], b[1][0], b[1][1], False))
-        if (not use_left) and wr:
+        if wr and ((wr[3] <= 2 and wr[1] <= 2600.0) or not wl):
             segs_x.append((p_last[0], p_last[1], wr[0], wr[2], True))
-        elif (not use_left) and wl:
-            segs_x.insert(0, (wl[0], wl[2], p_first[0], p_first[1], True))
         emit_h_segs(segs_x, y_base)
         drawn_h_ys.setdefault(vc_sig, []).append(y_base)
         cov_x.update(i for i, _ in ch)
@@ -1870,24 +1915,32 @@ def compute_p008_complete_dims(
         if any(i in cov_x for i, _ in ch):
             cov_x.update(i for i, _ in ch)
 
-    # Phase 2: Remaining vertical columns / isolated lamps get X wall-anchor
+    # Phase 2: Remaining vertical columns / isolated lamps get closed wall-to-wall (centered) or single wall-wash X
     for ch in v_chains:
         if all(i in cov_x for i, _ in ch):
             continue
-        best_c = None
-        for _, (fx, fy) in ch:
-            bw = best_v_wall(fx, fy)
-            if bw is not None:
-                side, wx, dist, ref_y, tier = bw
-                key = dist + (0.0 if tier == 1 else (1150.0 if tier == 2 else 2800.0))
-                if best_c is None or key < best_c[0]:
-                    best_c = (key, side, wx, ref_y, fx, fy)
-        if best_c is not None:
-            _, side, wx, ref_y, fx, fy = best_c
-            emit_h_segs([(wx, ref_y, fx, fy, True) if side == "L" else (fx, fy, wx, ref_y, True)], fy)
+        best_idx, best_sc = 0, 1e12
+        for ci, (_, (fx, fy)) in enumerate(ch):
+            wl, wr = nearest_v_wall(fx, fy, "L"), nearest_v_wall(fx, fy, "R")
+            sc = min(_wall_rank(wl) if wl else 1e9, _wall_rank(wr) if wr else 1e9)
+            if sc < best_sc:
+                best_sc, best_idx = sc, ci
+        _, (fx, fy) = ch[best_idx]
+        wl, wr = nearest_v_wall(fx, fy, "L"), nearest_v_wall(fx, fy, "R")
+        segs_x = []
+        if wl and wr and wl[3] == 1 and wr[3] == 1 and wl[1] <= 2200.0 and wr[1] <= 2200.0 and min(wl[1], wr[1]) > 520.0:
+            segs_x.extend([(wl[0], wl[2], fx, fy, True), (fx, fy, wr[0], wr[2], True)])
+        else:
+            use_left = (_wall_rank(wl, -150.0) <= _wall_rank(wr, 0.0)) if (wl and wr) else bool(wl)
+            if use_left and wl:
+                segs_x.append((wl[0], wl[2], fx, fy, True))
+            elif wr:
+                segs_x.append((fx, fy, wr[0], wr[2], True))
+        if segs_x:
+            emit_h_segs(segs_x, fy)
             cov_x.update(i for i, _ in ch)
 
-    # Phase 3: Multi-lamp vertical chains
+    # Phase 3: Multi-lamp vertical chains (CLOSED TOP-TO-BOTTOM, using tray cove for tray-interior centered lamps!)
     drawn_v_xs: dict[tuple[int, ...], list[float]] = {}
     for ch in sorted([c for c in v_chains if len(c) >= 2], key=lambda c: c[0][1][0]):
         hc_sig = tuple(fix_to_hc[i] for i, _ in ch)
@@ -1896,17 +1949,20 @@ def compute_p008_complete_dims(
             cov_y.update(i for i, _ in ch)
             continue
         p_bot, p_top = ch[0][1], ch[-1][1]
+        in_tray_top, cove_ty, _ = is_inside_ceiling_tray(p_top[0], p_top[1])
+        in_tray_bot, _, cove_by = is_inside_ceiling_tray(p_bot[0], p_bot[1])
         wb, wt = nearest_h_wall(p_bot[0], p_bot[1], "B"), nearest_h_wall(p_top[0], p_top[1], "T")
-        use_top = (_wall_rank(wt, -150.0) <= _wall_rank(wb, 0.0)) if (wt and wb) else bool(wt)
+
+        top_anc = (p_top[0], cove_ty) if (in_tray_top and cove_ty is not None) else ((wt[2], wt[0]) if (wt and ((wt[3] <= 2 and wt[1] <= 2600.0) or not wb)) else None)
+        bot_anc = (p_bot[0], cove_by) if (in_tray_bot and cove_by is not None) else ((wb[2], wb[0]) if (wb and ((wb[3] <= 2 and wb[1] <= 2600.0) or not wt)) else None)
+
         segs_y: list[tuple[float, float, float, float, bool]] = []
-        if (not use_top) and wb:
-            segs_y.append((wb[2], wb[0], p_bot[0], p_bot[1], True))
+        if bot_anc:
+            segs_y.append((bot_anc[0], bot_anc[1], p_bot[0], p_bot[1], True))
         for a, b in zip(ch, ch[1:]):
             segs_y.append((a[1][0], a[1][1], b[1][0], b[1][1], False))
-        if use_top and wt:
-            segs_y.append((p_top[0], p_top[1], wt[2], wt[0], True))
-        elif use_top and wb:
-            segs_y.insert(0, (wb[2], wb[0], p_bot[0], p_bot[1], True))
+        if top_anc:
+            segs_y.append((p_top[0], p_top[1], top_anc[0], top_anc[1], True))
         emit_v_segs(segs_y, x_base)
         drawn_v_xs.setdefault(hc_sig, []).append(x_base)
         cov_y.update(i for i, _ in ch)
@@ -1915,21 +1971,29 @@ def compute_p008_complete_dims(
         if any(i in cov_y for i, _ in ch):
             cov_y.update(i for i, _ in ch)
 
-    # Phase 4: Remaining horizontal rows / isolated lamps get Y wall-anchor
+    # Phase 4: Remaining horizontal rows / isolated lamps get closed wall-to-wall or single wall-wash Y
     for ch in h_chains:
         if all(i in cov_y for i, _ in ch):
             continue
-        best_c = None
-        for _, (fx, fy) in ch:
-            bw = best_h_wall(fx, fy)
-            if bw is not None:
-                side, wy, dist, ref_x, tier = bw
-                key = dist + (0.0 if tier == 1 else (1150.0 if tier == 2 else 2800.0))
-                if best_c is None or key < best_c[0]:
-                    best_c = (key, side, wy, ref_x, fx, fy)
-        if best_c is not None:
-            _, side, wy, ref_x, fx, fy = best_c
-            emit_v_segs([(fx, fy, ref_x, wy, True) if side == "T" else (ref_x, wy, fx, fy, True)], fx)
+        best_idx, best_sc = 0, 1e12
+        for ci, (_, (fx, fy)) in enumerate(ch):
+            wt, wb = nearest_h_wall(fx, fy, "T"), nearest_h_wall(fx, fy, "B")
+            sc = min(_wall_rank(wt) if wt else 1e9, _wall_rank(wb) if wb else 1e9)
+            if sc < best_sc:
+                best_sc, best_idx = sc, ci
+        _, (fx, fy) = ch[best_idx]
+        wt, wb = nearest_h_wall(fx, fy, "T"), nearest_h_wall(fx, fy, "B")
+        segs_y = []
+        if wt and wb and wt[3] == 1 and wb[3] == 1 and wt[1] <= 2400.0 and wb[1] <= 2400.0 and min(wt[1], wb[1]) > 420.0:
+            segs_y.extend([(wb[2], wb[0], fx, fy, True), (fx, fy, wt[2], wt[0], True)])
+        else:
+            use_top = (_wall_rank(wt, -150.0) <= _wall_rank(wb, 0.0)) if (wt and wb) else bool(wt)
+            if use_top and wt:
+                segs_y.append((fx, fy, wt[2], wt[0], True))
+            elif wb:
+                segs_y.append((wb[2], wb[0], fx, fy, True))
+        if segs_y:
+            emit_v_segs(segs_y, fx)
             cov_y.update(i for i, _ in ch)
 
     n_txt_ov = sum(1 for i in range(len(text_boxes)) for j in range(i + 1, len(text_boxes)) if _ov(text_boxes[i], text_boxes[j]))
@@ -1944,7 +2008,8 @@ def compute_p008_complete_dims(
 
 
 def draw_p008_auto_dims(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext) -> None:
-    """Compute & draw 100%-coverage yellow (ACI 44) X+Y wall-to-lamp & lamp-to-lamp dims with zero overlaps (v3.3.3)."""
+    """Emit native editable AutoCAD DIMENSIONs ('睿光标注', ACI 220 magenta, DIMFXLON=1, _ArchTick,
+    DIMLFAC=1/plan_scale) with closed wall-to-wall chains & zero overlapping labels (v3.3.4)."""
     fixtures = (
         [tuple(map(float, p)) for p in ctx.raw.get("spots_75", [])]
         + [tuple(map(float, p)) for p in ctx.raw.get("spots_55", [])]
@@ -1957,31 +2022,28 @@ def draw_p008_auto_dims(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext)
     plan_segs = ctx.load_segments("plan")
     ceil_segs = ctx.load_segments("ceil")
     dims, stats = compute_p008_complete_dims(fixtures, wall_segs, ctx.plan_s, plan_segs=plan_segs, ceil_segs=ceil_segs)
-    tick = 32.0
+    if not dims:
+        return
+
+    layer = "SCX-标注-灯具定位"
+    b.ensure_dimstyle_rigvon(plan_s=ctx.plan_s, style_name="睿光标注", layer=layer, color=220)
+    b.sess._forms.append(f'(setvar "CLAYER" "{layer}")')
+    b.sess._forms.append('(setvar "CECOLOR" "BYLAYER")')
     for d in dims:
+        p1 = ctx.pt(ox, d["x1"], d["y1"])
+        p2 = ctx.pt(ox, d["x2"], d["y2"])
         if d["orient"] == "H":
-            p1, p2 = ctx.pt(ox, d["x1"], d["y1"]), ctx.pt(ox, d["x2"], d["y2"])
             _, ly = ctx.pt(ox, 0.0, d["line_coord"])
-            b.add_line("SCX-标注-灯具定位", p1[0], p1[1], p1[0], ly, color=44)
-            b.add_line("SCX-标注-灯具定位", p2[0], p2[1], p2[0], ly, color=44)
-            b.add_line("SCX-标注-灯具定位", p1[0], ly, p2[0], ly, color=44)
-            for ex in (p1[0], p2[0]):
-                b.add_line("SCX-标注-灯具定位", ex - tick, ly - tick, ex + tick, ly + tick, color=44)
-            tx, ty = ctx.pt(ox, d["tx"], d["ty"])
-            b.add_mtext("SCX-标注-灯具定位", tx, ty, d["val"], height=float(d["h"]), attach=5, color=44)
+            line_pt = (0.5 * (p1[0] + p2[0]), ly)
         else:
-            p1, p2 = ctx.pt(ox, d["x1"], d["y1"]), ctx.pt(ox, d["x2"], d["y2"])
             lx, _ = ctx.pt(ox, d["line_coord"], 0.0)
-            b.add_line("SCX-标注-灯具定位", p1[0], p1[1], lx, p1[1], color=44)
-            b.add_line("SCX-标注-灯具定位", p2[0], p2[1], lx, p2[1], color=44)
-            b.add_line("SCX-标注-灯具定位", lx, p1[1], lx, p2[1], color=44)
-            for ey in (p1[1], p2[1]):
-                b.add_line("SCX-标注-灯具定位", lx - tick, ey - tick, lx + tick, ey + tick, color=44)
-            tx, ty = ctx.pt(ox, d["tx"], d["ty"])
-            b.add_mtext("SCX-标注-灯具定位", tx, ty, d["val"], height=float(d["h"]), attach=5, color=44, rot=math.pi / 2.0)
+            line_pt = (lx, 0.5 * (p1[1] + p2[1]))
+        txt_pt = ctx.pt(ox, d["tx"], d["ty"]) if d.get("custom_txt") else None
+        b.add_linear_dim(layer, p1, p2, line_pt, orient=d["orient"], text_pt=txt_pt)
+    b.sess._forms.append('(setvar "CLAYER" "0")')
     print(
-        f"   P008 auto-generated {stats['total_dims']} complete X+Y dims "
-        f"({stats['total_fixtures']} lamps, miss_x={len(stats['miss_x'])}, miss_y={len(stats['miss_y'])}, text_ov={stats['text_overlaps']})."
+        f"   P008 auto-generated {stats['total_dims']} native '睿光标注' DIMENSIONs (ACI 220, DIMLFAC={1.0/max(0.05, ctx.plan_s):.4f}, "
+        f"{stats['total_fixtures']} lamps, miss_x={len(stats['miss_x'])}, miss_y={len(stats['miss_y'])}, text_ov={stats['text_overlaps']})."
     )
 
 
@@ -2077,6 +2139,7 @@ def main() -> None:
       (command "_.-LINETYPE" "_L" _lt "{lin_s}" ""))
     (if (or (not (tblsearch "BLOCK" "SCX_KNX_PANEL_1")) (not (tblsearch "BLOCK" "SCX_MOD_ABB_DALI")) (not (tblsearch "BLOCK" "SCX_MOD_HUIFENG_K19")) (not (tblsearch "BLOCK" "SCX_MOD_THINKA"))) (load "{str(cblk_lsp).replace(chr(92), '/')}"))
     (if (tblsearch "LAYER" "SCX-底图-灰阶") (command "_.-LAYER" "_LW" "0.05" "SCX-底图-灰阶" ""))
+    (if (tblsearch "LAYER" "SCX-标注-灯具定位") (command "_.-LAYER" "_C" "220" "SCX-标注-灯具定位" ""))
     (setvar "LWDEFAULT" 9)
     (setvar "LTSCALE" 10.0)
     (setvar "CELTSCALE" 0.3)

@@ -654,6 +654,69 @@ class ScxDrawingBuilder:
         ]
         self.sess._forms.append(f'(entmake (list {" ".join(parts)}))')
 
+    def ensure_dimstyle_rigvon(
+        self,
+        plan_s: float = 1.0,
+        style_name: str = "睿光标注",
+        layer: str = "SCX-标注-灯具定位",
+        color: int = 220,
+    ) -> None:
+        """Create/update native AutoCAD DIMSTYLE '睿光标注' (human-calibrated ACI 220 magenta,
+        fixed short extension lines DIMFXLON=1, 45-deg _ArchTick, bold 165mm print-readable text,
+        and exact DIMLFAC = 1.0 / plan_s so native DLI ALWAYS displays true 1:1 real-world mm!)."""
+        lfac = 1.0 / max(0.05, float(plan_s))
+        ly_s = _lsp_str(layer)
+        st_s = _lsp_str(style_name)
+        self.sess._forms.extend([
+            f'(if (tblsearch "LAYER" {ly_s}) (command "_.-LAYER" "_C" "{int(color)}" {ly_s} "") (command "_.-LAYER" "_M" {ly_s} "_C" "{int(color)}" {ly_s} ""))',
+            '(setvar "DIMSCALE" 30.0)',
+            '(setvar "DIMTXT" 5.5)',
+            '(setvar "DIMASZ" 1.6)',
+            '(setvar "DIMEXO" 2.0)',
+            '(setvar "DIMDLI" 3.75)',
+            '(setvar "DIMEXE" 1.5)',
+            '(setvar "DIMFXLON" 1)',
+            '(setvar "DIMFXL" 4.0)',
+            '(setvar "DIMGAP" 1.0)',
+            '(setvar "DIMTIH" 0)',
+            '(setvar "DIMTOH" 0)',
+            '(setvar "DIMTAD" 1)',
+            '(setvar "DIMZIN" 8)',
+            '(setvar "DIMDEC" 0)',
+            '(setvar "DIMTDEC" 0)',
+            '(setvar "DIMTOFL" 1)',
+            '(setvar "DIMTMOVE" 2)',
+            f'(setvar "DIMLFAC" {lfac:.6f})',
+            f'(setvar "DIMCLRD" {int(color)})',
+            f'(setvar "DIMCLRE" {int(color)})',
+            f'(setvar "DIMCLRT" {int(color)})',
+            '(setvar "DIMTXSTY" "Standard")',
+            '(setvar "DIMBLK" "_ArchTick")',
+            # Under EXPERT=5, _.-DIMSTYLE _S silently creates or overwrites without Y/N prompt!
+            f'(command "_.-DIMSTYLE" "_S" {st_s})',
+            f'(command "_.-DIMSTYLE" "_R" {st_s})',
+        ])
+
+    def add_linear_dim(
+        self,
+        layer: str,
+        p1: tuple[float, float],
+        p2: tuple[float, float],
+        line_pt: tuple[float, float],
+        orient: str = "H",
+        text_pt: tuple[float, float] | None = None,
+    ) -> None:
+        """Emit a native editable AutoCAD linear DIMENSION (_.DIMLINEAR) + optional _.DIMTEDIT stagger."""
+        flag = '"_H"' if orient.upper() == "H" else '"_V"'
+        self.sess._forms.append(
+            f'(command "_.DIMLINEAR" (list {p1[0]:.3f} {p1[1]:.3f}) (list {p2[0]:.3f} {p2[1]:.3f}) '
+            f'{flag} (list {line_pt[0]:.3f} {line_pt[1]:.3f}))'
+        )
+        if text_pt is not None:
+            self.sess._forms.append(
+                f'(command "_.DIMTEDIT" (entlast) (list {text_pt[0]:.3f} {text_pt[1]:.3f}))'
+            )
+
     def place_block(
         self,
         block_name: str,

@@ -1,7 +1,7 @@
 """Custom Shen-Chenxiao-Style (沈晨笑标准版 v2.0) 1:1 Centered Vector CAD Blocks.
 
 Creates native AutoCAD BLOCK definitions centered at (0, 0, 0) for smart-home
-modules & devices not present in the original Jinjiangfu 24-block catalog,
+modules & devices not present in the original reference 24-block catalog,
 strictly matching Shen Chenxiao's crisp technical vector styling, colors, and
 real-world millimeter DIN-rail / architectural proportions:
 
@@ -122,7 +122,7 @@ def _din_shell(w: float, h: float = 90.0, accent: int = 7) -> list[str]:
     return f
 
 
-def build_all_custom_blocks_lisp() -> str:
+def build_all_custom_blocks_lisp(*, inherit_dot=False) -> str:
     """Return AutoLISP code defining all 12 custom Shen-Chenxiao-style blocks."""
     blocks: list[str] = []
 
@@ -604,6 +604,9 @@ def build_all_custom_blocks_lisp() -> str:
         '(list 10 -20.0 0.0) (cons 42 1.0) (list 10 20.0 0.0) (cons 42 1.0)))',
         _circle(0.0, 0.0, 40.0, color=140),
     ]
+    # D10: only the isolated candidate uses BYBLOCK. Leave the 8-line production fallback intact.
+    if inherit_dot:
+        f = [entity.replace("(cons 62 140)", "(cons 62 0)") for entity in f]
     blocks.append(_wrap_block("SCX_LED_START_DOT", f))
 
     return "\n".join(blocks)

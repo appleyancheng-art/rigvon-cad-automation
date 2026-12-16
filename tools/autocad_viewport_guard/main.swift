@@ -5,7 +5,7 @@ let agentLabel = "com.rigvon.autocad-viewport-guard"
 
 func isAutoCADBundleID(_ bid: String?) -> Bool {
     guard let bid = bid else { return false }
-    return bid.hasPrefix("com.autodesk.AutoCAD")
+    return bid.range(of: #"^com\.autodesk\.AutoCAD(?:20[0-9]{2})?$"#, options: .regularExpression) != nil
 }
 
 // MARK: - AXUIElement Helpers
@@ -26,10 +26,6 @@ func axChildren(_ el: AXUIElement) -> [AXUIElement] {
 
 func axRole(_ el: AXUIElement) -> String {
     return (axCopyAttribute(el, kAXRoleAttribute) as? String) ?? ""
-}
-
-func axTitle(_ el: AXUIElement) -> String {
-    return (axCopyAttribute(el, kAXTitleAttribute) as? String) ?? ""
 }
 
 func axPoint(_ el: AXUIElement) -> CGPoint? {
@@ -61,12 +57,25 @@ func firstChild(of el: AXUIElement, role: String) -> AXUIElement? {
 }
 
 struct FixEvent {
-    let windowTitle: String
+    let verified: Bool
     let winWidth: Int
     let winHeight: Int
     let before: Int
     let after: Int
     let changed: Bool
+}
+
+// Preserve the last repair timestamp on ordinary timer ticks. An empty poll
+// cannot clear a warning because no window was checked.
+func backgroundFixTitle(_ events: [FixEvent], previous: String, now: String) -> String? {
+    guard let first = events.first else { return nil }
+    if events.contains(where: { !$0.verified }) {
+        return "最近检查 \(now) 有窗口未能确认对齐"
+    }
+    if let fixed = events.last(where: { $0.changed }) {
+        return "最近修复：\(now)（\(fixed.before) → \(fixed.after)）"
+    }
+    return previous.contains("未能确认对齐") ? "最近检查：\(now)（已对齐 \(first.after)px）" : nil
 }
 
 func findAutoCADApps() -> [NSRunningApplication] {
@@ -105,29 +114,32 @@ func fixAutoCADViewports() -> [FixEvent] {
 
             guard let curNum = axCopyAttribute(sp, kAXValueAttribute) as? NSNumber else { continue }
             let cur = curNum.doubleValue
+            let wSz = axSize(w) ?? .zero
+            guard let before = Int(exactly: cur.rounded()),
+                  let width = Int(exactly: wSz.width.rounded()),
+                  let height = Int(exactly: wSz.height.rounded()),
+                  Int(exactly: target) != nil, target <= sgSize.width + 1 else { continue }
             let diff = abs(cur - target)
             var changed = false
+            var verified = diff <= 2.0 && target > 200
             var after = cur
 
             if diff > 2.0, target > 200 {
                 let err = AXUIElementSetAttributeValue(sp, kAXValueAttribute as CFString, NSNumber(value: target))
-                if err == .success {
-                    changed = true
-                    if let newNum = axCopyAttribute(sp, kAXValueAttribute) as? NSNumber {
-                        after = newNum.doubleValue
-                    } else {
-                        after = target
-                    }
+                if err == .success, let newNum = axCopyAttribute(sp, kAXValueAttribute) as? NSNumber,
+                   Int(exactly: newNum.doubleValue.rounded()) != nil {
+                    after = newNum.doubleValue
+                    verified = abs(after - target) <= 2.0
+                    changed = verified
                 }
             }
 
-            let wSz = axSize(w) ?? .zero
             events.append(FixEvent(
-                windowTitle: axTitle(w),
-                winWidth: Int(round(wSz.width)),
-                winHeight: Int(round(wSz.height)),
-                before: Int(round(cur)),
-                after: Int(round(after)),
+                verified: verified,
+                winWidth: width,
+                winHeight: height,
+                before: before,
+                after: Int(exactly: after.rounded()) ?? before,
                 changed: changed
             ))
         }
@@ -146,24 +158,12 @@ func isLaunchAgentEnabled() -> Bool {
     FileManager.default.fileExists(atPath: launchAgentPlistURL().path)
 }
 
-func setLaunchAgentEnabled(_ enabled: Bool) {
+func setLaunchAgentEnabled(_ enabled: Bool) throws {
     let plistURL = launchAgentPlistURL()
-    let uid = getuid()
-    let domain = "gui/\(uid)"
-
-    func runLaunchctl(_ args: [String]) {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        task.arguments = args
-        task.standardOutput = Pipe()
-        task.standardError = Pipe()
-        try? task.run()
-        task.waitUntilExit()
-    }
-
+    // Change login behavior without unloading the process handling this menu event.
     if enabled {
         let dir = plistURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let exePath = Bundle.main.executablePath ?? CommandLine.arguments[0]
         let logPath = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Logs/rigvon-autocad-viewport-guard.log").path
@@ -176,14 +176,10 @@ func setLaunchAgentEnabled(_ enabled: Bool) {
             "StandardOutPath": logPath,
             "StandardErrorPath": logPath,
         ]
-        if let data = try? PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0) {
-            try? data.write(to: plistURL)
-        }
-        // Only register for future logins if we're already running interactively
-        // (don't bootout ourselves mid-process)
+        let data = try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
+        try data.write(to: plistURL, options: .atomic)
     } else {
-        try? FileManager.default.removeItem(at: plistURL)
-        runLaunchctl(["bootout", "\(domain)/\(agentLabel)"])
+        try FileManager.default.removeItem(at: plistURL)
     }
 }
 
@@ -198,6 +194,9 @@ class ViewportGuardDelegate: NSObject, NSApplicationDelegate {
 
     var observer: AXObserver?
     var observedPID: pid_t = 0
+    var nextRetry: TimeInterval = 0
+    var notificationCount = 0
+    var expectedNotifications = 0
     var fallbackTimer: Timer?
     var trustTimer: Timer?
     var pendingWorkItems: [DispatchWorkItem] = []
@@ -282,12 +281,15 @@ class ViewportGuardDelegate: NSObject, NSApplicationDelegate {
         trustTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             if AXIsProcessTrusted() {
-                print("[trusted] Accessibility granted! Attaching to AutoCAD...")
-                fflush(stdout)
-                self.trustTimer?.invalidate()
-                self.trustTimer = nil
-                self.attachIfReady()
+                let pid = findAutoCADApps().first?.processIdentifier ?? 0
+                if self.observedPID != pid || (pid != 0 && self.notificationCount == 0 &&
+                        ProcessInfo.processInfo.systemUptime >= self.nextRetry) {
+                    self.attachIfReady()
+                } else if pid == 0 && !self.permMenuItem.isHidden {
+                    self.refreshStatusUI()
+                }
             } else {
+                self.teardownObserver()
                 self.refreshStatusUI()
             }
         }
@@ -300,7 +302,11 @@ class ViewportGuardDelegate: NSObject, NSApplicationDelegate {
             permMenuItem.isHidden = false
         } else if let app = findAutoCADApps().first {
             let appLabel = app.localizedName ?? "AutoCAD"
-            statusMenuItem.title = "状态：守护中（已连接 \(appLabel)）"
+            if observedPID == app.processIdentifier && observer != nil && notificationCount > 0 {
+                statusMenuItem.title = "守护中（\(appLabel)，已注册 \(notificationCount)/\(expectedNotifications) 项通知）"
+            } else {
+                statusMenuItem.title = "通知未连接，使用定时检查"
+            }
             permMenuItem.isHidden = true
         } else {
             statusMenuItem.title = "状态：待命中（AutoCAD 未运行，0 占用）"
@@ -313,15 +319,18 @@ class ViewportGuardDelegate: NSObject, NSApplicationDelegate {
         if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
            isAutoCADBundleID(app.bundleIdentifier) {
             attachIfReady()
-            scheduleFixBurst()
+            if observedPID != 0 { scheduleFixBurst() }
         }
     }
 
     func teardownObserver() {
+        for item in pendingWorkItems { item.cancel() }
+        pendingWorkItems.removeAll()
         if let obs = observer {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
         }
         observer = nil
+        notificationCount = 0
         observedPID = 0
         fallbackTimer?.invalidate()
         fallbackTimer = nil
@@ -339,11 +348,13 @@ class ViewportGuardDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let pid = app.processIdentifier
-        if observedPID == pid, observer != nil {
+        if observedPID == pid, notificationCount > 0 || ProcessInfo.processInfo.systemUptime < nextRetry {
             return
         }
 
         teardownObserver()
+        observedPID = pid
+        nextRetry = ProcessInfo.processInfo.systemUptime + 10.0
         var obs: AXObserver?
         let cb: AXObserverCallback = { _, _, _, refcon in
             guard let refcon = refcon else { return }
@@ -361,14 +372,19 @@ class ViewportGuardDelegate: NSObject, NSApplicationDelegate {
                 kAXMainWindowChangedNotification,
                 kAXFocusedWindowChangedNotification,
             ]
-            for n in notifs {
-                AXObserverAddNotification(obs, appEl, n as CFString, refcon)
+            let unique = Set(notifs)
+            expectedNotifications = unique.count
+            for n in unique {
+                let result = AXObserverAddNotification(obs, appEl, n as CFString, refcon)
+                if result == .success || result == .notificationAlreadyRegistered {
+                    notificationCount += 1
+                }
             }
             CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
             self.observer = obs
-            self.observedPID = pid
         }
 
+        refreshStatusUI()
         // Gentle 1.0s fallback while AutoCAD is running (catches right-pane collapse/expand & fullscreen end)
         fallbackTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
@@ -402,10 +418,12 @@ class ViewportGuardDelegate: NSObject, NSApplicationDelegate {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
         let now = formatter.string(from: Date())
+        if let title = backgroundFixTitle(events, previous: lastFixMenuItem.title, now: now) {
+            lastFixMenuItem.title = title
+        }
+        guard events.allSatisfy({ $0.verified }) else { return }
         for ev in events where ev.changed {
-            let msg = "最近修复：\(now)（\(ev.before) → \(ev.after)）"
-            lastFixMenuItem.title = msg
-            print("[\(now)] Fixed \(ev.windowTitle) (\(ev.winWidth)x\(ev.winHeight)): splitter \(ev.before) -> \(ev.after)")
+            print("[\(now)] Fixed (\(ev.winWidth)x\(ev.winHeight)): splitter \(ev.before) -> \(ev.after)")
             fflush(stdout)
         }
     }
@@ -419,7 +437,9 @@ class ViewportGuardDelegate: NSObject, NSApplicationDelegate {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
         let now = formatter.string(from: Date())
-        if let fixed = events.first(where: { $0.changed }) {
+        if events.contains(where: { !$0.verified }) {
+            lastFixMenuItem.title = "最近检查 \(now) 有窗口未能确认对齐"
+        } else if let fixed = events.first(where: { $0.changed }) {
             lastFixMenuItem.title = "最近修复：\(now)（\(fixed.before) → \(fixed.after)）"
         } else if let ok = events.first {
             lastFixMenuItem.title = "最近检查：\(now)（已对齐 \(ok.after)px）"
@@ -436,8 +456,14 @@ class ViewportGuardDelegate: NSObject, NSApplicationDelegate {
 
     @objc func onToggleAutoStart() {
         let next = !isLaunchAgentEnabled()
-        setLaunchAgentEnabled(next)
-        autoStartMenuItem.state = next ? .on : .off
+        do {
+            try setLaunchAgentEnabled(next)
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.messageText = "无法改变下次登录启动设置"
+            alert.runModal()
+        }
+        refreshStatusUI()
     }
 
     @objc func onQuit() {
@@ -447,14 +473,32 @@ class ViewportGuardDelegate: NSObject, NSApplicationDelegate {
 
 // MARK: - Entry Point
 
+if CommandLine.arguments.contains("--self-test") {
+    // Installation can verify a staged executable without creating NSApplication or inspecting windows.
+    let failed = FixEvent(verified: false, winWidth: 800, winHeight: 600, before: 500, after: 500, changed: false)
+    let aligned = FixEvent(verified: true, winWidth: 800, winHeight: 600, before: 800, after: 800, changed: false)
+    let fixed = FixEvent(verified: true, winWidth: 800, winHeight: 600, before: 500, after: 800, changed: true)
+    guard let warning = backgroundFixTitle([aligned, failed], previous: "", now: "1"),
+          warning.contains("未能确认对齐"),
+          backgroundFixTitle([], previous: warning, now: "2") == nil,
+          backgroundFixTitle([aligned], previous: warning, now: "2") == "最近检查：2（已对齐 800px）",
+          backgroundFixTitle([fixed], previous: warning, now: "2") == "最近修复：2（500 → 800）",
+          backgroundFixTitle([aligned], previous: "最近修复", now: "3") == nil else { exit(2) }
+    guard isAutoCADBundleID("com.autodesk.AutoCAD2026"),
+          !isAutoCADBundleID("com.autodesk.AutoCAD2026.helper"),
+          Int(exactly: Double.nan) == nil, Int(exactly: Double.infinity) == nil else { exit(2) }
+    print("viewport-guard-ok")
+    exit(0)
+}
+
 if CommandLine.arguments.contains("--once") {
     let trusted = AXIsProcessTrusted()
     let events = trusted ? fixAutoCADViewports() : []
     print("trusted=\(trusted) count=\(events.count)")
     for ev in events {
-        print("window=\(ev.windowTitle) size=\(ev.winWidth)x\(ev.winHeight) before=\(ev.before) after=\(ev.after) changed=\(ev.changed)")
+        print("verified=\(ev.verified) size=\(ev.winWidth)x\(ev.winHeight) before=\(ev.before) after=\(ev.after) changed=\(ev.changed)")
     }
-    exit(trusted ? 0 : 2)
+    exit(trusted && !events.isEmpty && events.allSatisfy { $0.verified } ? 0 : 2)
 }
 
 let app = NSApplication.shared

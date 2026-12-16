@@ -20,6 +20,7 @@ v3.2 Production Hardening (incorporating real-world 60-spotlight field test find
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -27,29 +28,41 @@ import re
 import shutil
 import sys
 import time
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path
 
-import pymupdf
+import tempfile
+import unicodedata
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "engine"))
 sys.path.insert(0, str(ROOT / "autocad-mac-mcp"))
 
+from scx_bases import fitted_scale, validate_bases
+from scx_system import DIN_SCALE, RAIL_Y, cabinet_layout, cabinet_scale, hatch_label, resolve_system
+from scx_template import ALL_49_BLOCKS, BRANCH, TRUNK, read_catalog
+from scx_dimension_qa import (
+    COVE_MIN_Y, COVE_TIER_MM, JOIN_MM, VISUAL_MM, WALL_RETURN_MM,
+    _closed_trays, _contains, _on_tray, confirmed_partitions, dimension_evidence, structural_corners, tray_datums, wall_caps,
+)
 from scx_auto_router import (  # noqa: E402
     auto_route_knx_hand_in_hand,
     auto_route_network_balanced,
     auto_route_p005_lighting,
     auto_route_p006_loops,
     auto_route_star_planar,
+    space_cable_text,
     OrthogonalGridRouter,
 )
 from scx_builder import (  # noqa: E402
+    dimension_factor,
+    DEFAULT_CONTACT,
     SHEET_H,
     SHEET_PITCH_X,
     SHEET_W,
     ScxDrawingBuilder,
     _pt_dist_to_rect,
+    _seg_intersects_rect,
     _unpack_box,
     compute_block_plan_box,
     find_ortho_crossings,
@@ -62,12 +75,12 @@ from scx_builder import (  # noqa: E402
     trim_polyline_endpoints,
 )
 from scx_custom_symbols import build_all_custom_blocks_lisp  # noqa: E402
-from qa_render import render_qa_from_pdf_dir  # noqa: E402
+from scx_validation import coverage_issues, wire_issues, endpoint_issues, panel_block_name, validate_spec, validated_sheets  # noqa: E402
+from scx_template import atomic_write, digest, temporary_lisp
 
 TPL_DWG = ROOT / "templates" / "rigvon_scx_standard.dwg"
 LIN_FILE = ROOT / "templates" / "rigvon_scx.lin"
 STAGES = Path.home() / ".acmcp" / "stages"
-STAGES.mkdir(parents=True, exist_ok=True)
 
 # Safe A3 canvas interior for floorplans (leaving left legend X<6500 & right titleblock X>23600 clear!)
 SAFE_XMIN, SAFE_XMAX = 6600.0, 23200.0
@@ -99,7 +112,8 @@ def _ensure_thin_base_lsp(src_lsp: Path, dst_lsp: Path, col_solid: int, col_dash
             s = s.replace('(100 . "AcDbEntity")', f'(100 . "AcDbEntity") (370 . {lw_code})', 1)
         if s.startswith("(entmake ") and "_base_ss" not in s:
             s = f"(if {s} (ssadd (entlast) _base_ss))"
-        out.append(s)
+        if s != out[0]:
+            out.append(s)
     dst_lsp.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
@@ -120,22 +134,6 @@ def _pt_dist_to_poly(px: float, py: float, pts: list[tuple[float, float]]) -> fl
     return min(_pt_dist_to_seg(px, py, a[0], a[1], b[0], b[1]) for a, b in zip(pts, pts[1:]))
 
 
-def panel_block_name(keys: int | str) -> str:
-    """Map panel key count (1/2/3/4/6/8) to its exact 120x120 square v3.3 block."""
-    k = int(keys)
-    if k <= 1:
-        return "SCX_KNX_PANEL_1"
-    if k == 2:
-        return "SCX_KNX_PANEL_2"
-    if k == 3:
-        return "SCX_KNX_PANEL_3"
-    if k <= 4:
-        return "SCX_KNX_PANEL_4"
-    if k <= 6:
-        return "SCX_KNX_PANEL_6"
-    return "SCX_KNX_PANEL_8"
-
-
 def _parse_chandelier(item) -> tuple[tuple[float, float], str | None]:
     """Accept either [x, y] or {'pt': [x, y], 'hatch': 'K4'} (#07)."""
     if isinstance(item, dict):
@@ -146,7 +144,8 @@ def _parse_chandelier(item) -> tuple[tuple[float, float], str | None]:
 def _safe_project_file_stem(project_name: str, fallback: str = "rigvon_scx_project") -> str:
     """Format project name for canonical output filename: （项目名称）KNX智能施工图.{dwg|pdf}.
     Strips spaces (including spaces around '·') and replaces filesystem-illegal characters with '-'."""
-    s = re.sub(r"\s+", "", str(project_name or "").strip())
+    s = re.sub(r"\s+", "", unicodedata.normalize("NFC", str(project_name or "")).strip())
+    s = re.sub(r"(KNX智能施工图)+(?:\.(?:pdf|dwg))?$", "", s, flags=re.I)
     s = re.sub(r'[\\/:*?"<>|]+', "-", s).strip("-._")
     return s or fallback
 
@@ -157,8 +156,16 @@ class ScxProjectContext:
     def __init__(self, spec_path: Path, keep_orig_icons: bool = False) -> None:
         self.spec_path = spec_path.resolve()
         self.spec_dir = self.spec_path.parent
+        self.spec_hash = digest(self.spec_path)
         self.raw = json.loads(self.spec_path.read_text(encoding="utf-8"))
-        self.meta = load_scx_blocks_meta()
+        self.catalog = read_catalog(ROOT)
+        self.linetypes = tuple(self.catalog["linetypes"])
+        self.branch_linetype = BRANCH if BRANCH in self.linetypes else TRUNK
+        self.meta = load_scx_blocks_meta(self.catalog)
+        validate_spec(self.raw, self.meta)
+        self.system = resolve_system(self.raw)
+        for warning in self.system.warnings:
+            print(f"[SYSTEM REVIEW] {warning}")
 
         proj = self.raw["project"]
         self.project_name: str = proj["name"]
@@ -166,21 +173,21 @@ class ScxProjectContext:
         self.reviewer: str = proj.get("reviewer", "徐月华")
         self.draw_date: str = proj.get("draw_date", time.strftime("%Y-%m-%d"))
         self.cover_date: str = proj.get("cover_date", self.draw_date.replace("-", "."))
-        self.phone: str = proj.get("phone", "徐13600558520")
+        self.phone: str = proj.get("phone", DEFAULT_CONTACT)
         self.keep_orig_icons: bool = bool(keep_orig_icons or proj.get("keep_orig_icons", False))
         self.wood_loops_enabled: bool = bool(proj.get("wood_loops", True))
 
         # Output paths (v3.3.3 canonical filename: （项目名称）KNX智能施工图.dwg / .pdf)
         out_cfg = self.raw.get("outputs", {})
-        self.out_dir = self._res_path(out_cfg.get("dir", "./outputs"))
-        self.out_dir.mkdir(parents=True, exist_ok=True)
         safe_slug = proj.get("slug", "rigvon_scx_project")
         self.file_stem = _safe_project_file_stem(self.project_name, fallback=safe_slug)
+        # Keep the generic distribution default. Local source projects get separate archives.
+        default = ROOT / "项目输出" / self.file_stem if (ROOT / "HANDOFF_STATE.md").exists() else "./outputs"
+        self.out_dir = self._res_path(out_cfg.get("dir", default)).resolve()
+        self.owner = hashlib.sha256(json.dumps([self.project_name, safe_slug, str(self.spec_path)]).encode()).hexdigest()
         self.out_dwg = self.out_dir / f"{self.file_stem}KNX智能施工图.dwg"
         self.out_pdf_dir = self.out_dir / f"{safe_slug}_pdfs"
-        self.out_pdf_dir.mkdir(parents=True, exist_ok=True)
         self.out_qa_dir = self.out_dir / f"{safe_slug}_qa"
-        self.out_qa_dir.mkdir(parents=True, exist_ok=True)
 
         # Sheets enabled: P000-P008 + optional Network & Security (P009) + optional Sockets (P009/P010) (#15)
         self.network_cfg: dict = self.raw.get("network") or {}
@@ -188,7 +195,10 @@ class ScxProjectContext:
             self.network_cfg.get("aps")
             or self.network_cfg.get("poe_cameras")
             or self.network_cfg.get("wireless_cameras")
+            or self.network_cfg.get("include_smart_box")
+            or self.raw.get("routes", {}).get("p009_cat6")
         )
+        self.network_cfg.setdefault("include_smart_box", bool(self.raw["hubs"].get("weak_box")))
         default_sheets: list[tuple[str, str]] = [
             ("P000", "封面"),
             ("P001", "KNX模块排布图"),
@@ -210,7 +220,10 @@ class ScxProjectContext:
         if self.raw.get("sockets"):
             self.sock_sheet_no = f"P{next_no:03d}"
             default_sheets.append((self.sock_sheet_no, "插座布置图"))
-        self.sheets: list[tuple[str, str]] = [(s[0], s[1]) for s in self.raw.get("sheets", default_sheets)]
+        self.sheets = validated_sheets(self.raw, default_sheets)
+        if any(page == "P001" for page, _ in self.sheets):
+            cabinet_layout(self.system.inventory, self.meta)
+        self.partial_sheets = len(self.sheets) < len(default_sheets)
         self.out_merged_pdf = self.out_dir / f"{self.file_stem}KNX智能施工图.pdf"
 
         # Hubs
@@ -227,14 +240,31 @@ class ScxProjectContext:
 
         # Auto-fit floorplan cleanly inside safe A3 canvas so it NEVER collides into right titleblock or left legend!
         self.plan_s, self.plan_cx, self.plan_cy = self._compute_auto_fit(proj)
+        if self.plan_s <= 0 or not all(map(math.isfinite, (self.plan_s, self.plan_cx, self.plan_cy))):
+            raise ValueError("[D09] 无法计算有效 plan_scale 和图面中心，请检查坐标及单位")
 
         # Optional measured original icon bounding boxes for --keep-orig-icons mode (#14)
-        self._orig_icon_boxes: list[dict] = self._load_orig_icon_boxes()
+        self._orig_icon_boxes: dict[str, list[dict]] = self._load_orig_icon_boxes()
+        self.unverified_icons = self._check_icons() if self.keep_orig_icons else []
+        if self.unverified_icons:
+            print("[C07] Missing/ambiguous original icons, CAD blocked:", ", ".join(self.unverified_icons))
+        if "plan" in self.base_info and "ceil" in self.base_info:
+            from scx_bases import registration
+            vote = registration(self.base_info["plan"], self.base_info["ceil"])
+            if vote:
+                delta, matches, total = vote
+                print(f"[C03] plan-ceiling relative offset={delta}, agreeing unique wall anchors={matches}/{total}")
+                if delta != (0., 0.) or matches < total:
+                    print("[C03 REVIEW] Verify registration, units and rotation before using shared wall references.")
+            else:
+                print("[C03 REVIEW] No unique common wall anchors. Verify alignment manually.")
 
         # Exact AutoCAD-measured 4-way boxes for EVERY symbol at this project's PLAN_S!
+        dimension_factor(self.plan_s)
         self.box_smart = self._maybe_orig_box(self.smart_box, hubs["smart_box"].get("box"), compute_block_plan_box("SCX_SMART_BOX", 0.88, self.plan_s, rot=self.smart_rot, meta=self.meta))
         self.box_power = self._maybe_orig_box(self.power_box, hubs["power_box"].get("box"), compute_block_plan_box("SCX_POWER_BOX", 0.95, self.plan_s, rot=self.power_rot, meta=self.meta))
         self.box_weak = self._maybe_orig_box(self.weak_box, hubs.get("weak_box", {}).get("box") if hubs.get("weak_box") else None, compute_block_plan_box("SCX_WEAK_BOX", 0.88, self.plan_s, rot=self.weak_rot, meta=self.meta))
+        self.box_chandelier = compute_block_plan_box("SCX_CHANDELIER", 1.0, self.plan_s, meta=self.meta)
         self.box_hatch = compute_block_plan_box("SCX_AC_HATCH", 0.95, self.plan_s, rot=0.0, meta=self.meta)
         self.box_panel_sq = compute_block_plan_box("SCX_KNX_PANEL_4", 2.0, self.plan_s, rot=0.0, meta=self.meta)
         self.box_panel4 = self.box_panel_sq
@@ -243,9 +273,15 @@ class ScxProjectContext:
 
         # v3.3: Snap wall-mounted KNX panels flush (0.00mm gap, zero wall straddling) against wall surfaces!
         self._snap_panels_to_walls()
+        for folder in (self.out_pdf_dir, self.out_qa_dir):
+            if folder.is_symlink() or folder.resolve().parent != self.out_dir:
+                raise ValueError("B06: output directory escaped project")
+        self.out_pdf_dir.mkdir(parents=True, exist_ok=True)
+        self.out_qa_dir.mkdir(parents=True, exist_ok=True)
 
     def _snap_panels_to_walls(self) -> None:
         """Snap KNX panels so their back edge sits 0.00mm flush against structural wall/cabinet faces."""
+        self.pending_wall_panels: list[str] = []
         if self.keep_orig_icons:
             return
         # Exact outer bezel half-size in plan-relative mm (120x120 square at sx=2.0 -> half=60*2.0/plan_s)
@@ -263,38 +299,44 @@ class ScxProjectContext:
                 wy = float(p["wall_y"])
                 p["pt"] = [round(px, 1), round(wy + half_sz if wside == "S" else wy - half_sz, 1)]
                 snapped += 1
-            elif p.get("snap_to_wall") and wall_segs:
+            elif p.get("snap_to_wall"):
                 # Auto-detect nearest structural wall segment within 480mm
                 best = None
                 for ax, ay, bx, by in wall_segs:
                     if abs(ax - bx) < 3.0 and abs(by - ay) >= 250.0:
                         ylo, yhi = min(ay, by), max(ay, by)
-                        if ylo - 120.0 <= py <= yhi + 120.0:
+                        if ylo + half_sz <= py <= yhi - half_sz and wside not in ("N", "S"):
                             d = abs(ax - px)
                             if d <= 480.0 and (best is None or d < best[0]):
                                 side = wside if wside in ("W", "E") else ("W" if px >= ax else "E")
-                                best = (d, "V", ax, side)
+                                best = (d, "V", ax, side, min(py - ylo, yhi - py))
                     elif abs(ay - by) < 3.0 and abs(bx - ax) >= 250.0:
                         xlo, xhi = min(ax, bx), max(ax, bx)
-                        if xlo - 120.0 <= px <= xhi + 120.0:
+                        if xlo + half_sz <= px <= xhi - half_sz and wside not in ("W", "E"):
                             d = abs(ay - py)
                             if d <= 480.0 and (best is None or d < best[0]):
                                 side = wside if wside in ("S", "N") else ("S" if py >= ay else "N")
-                                best = (d, "H", ay, side)
-                if best is not None:
-                    _, orient, coord, side = best
+                                best = (d, "H", ay, side, min(px - xlo, xhi - px))
+                # Do not certify an extrapolated wall end as supporting the entire panel.
+                if best is not None and best[4] >= half_sz:
+                    _, orient, coord, side, _ = best
                     if orient == "V":
                         p["pt"] = [round(coord + half_sz if side == "W" else coord - half_sz, 1), round(py, 1)]
                     else:
                         p["pt"] = [round(px, 1), round(coord + half_sz if side == "S" else coord - half_sz, 1)]
                     snapped += 1
+                else:
+                    self.pending_wall_panels.append(p["id"])
+        if self.pending_wall_panels and any(s == "P003" for s, _ in self.sheets):
+            reason = "无可信墙线" if not wall_segs else "附近无匹配墙线或可用墙段不足"
+            print(f"[C08] P003 {reason}，下列面板仅沿用输入坐标预演，生产前须核实贴墙位置"
+                  f" {', '.join(self.pending_wall_panels)}", file=sys.stderr)
         if snapped:
             print(f"   [Wall-Snap v3.3] Snapped {snapped}/{len(self.raw.get('panels', []))} KNX panels 0.0mm flush to walls (half={half_sz:.1f}mm)")
 
-    def _load_orig_icon_boxes(self) -> list[dict]:
-        out: list[dict] = []
-        if not self.keep_orig_icons:
-            return out
+    def _load_orig_icon_boxes(self) -> dict[str, list[dict]]:
+        out = {}
+        self.base_info = {}
         for bkey in ("plan", "ceil"):
             binfo = self.raw.get("bases", {}).get(bkey, {})
             mpath = binfo.get("meta_json")
@@ -302,22 +344,78 @@ class ScxProjectContext:
                 mp = self._res_path(mpath)
                 if mp.exists():
                     data = json.loads(mp.read_text(encoding="utf-8"))
-                    out.extend(data.get("orig_icon_boxes", []))
+                    self.base_info[bkey] = data
+                    if self.keep_orig_icons:
+                        from scx_bases import unique_icons
+                        icons = unique_icons(data.get("orig_icon_boxes", []))
+                        if icons:
+                            out[bkey] = icons
         return out
+
+    def _check_icons(self):
+        """Only icons known to be rendered in this base can suppress a drawing symbol."""
+        needed = {page: [] for page, _ in self.sheets}
+
+        def add(pages, name, point):
+            for page in pages:
+                if page in needed and point is not None:
+                    needed[page].append((name, point))
+
+        add(("P003", "P004"), "SMART_BOX", self.smart_box)
+        add(("P004",), "POWER_BOX", self.power_box)
+        add(("P003", self.net_sheet_no), "WEAK_BOX", self.weak_box)
+        if self.weak_box and self.network_cfg.get("include_smart_box", True):
+            add((self.net_sheet_no,), "SMART_BOX", self.smart_box)
+        pages = ["P003", "P004", "P005", "P006"]
+        if self.wood_loops_enabled and self.raw.get("leds_wood"):
+            pages.append("P007")
+        for k, point in self.ac_hatches.items():
+            add(pages, k, point)
+        for key in ("panels", "sensors", "curtains", "aux_220v_devices"):
+            for item in self.raw.get(key, []):
+                if key == "aux_220v_devices":
+                    add(("P004",), item["id"], item["pt"])
+                    if not item.get("show_on_p003", True):
+                        continue
+                add(("P003",), item["id"], item["pt"])
+        for key in ("spots_55", "spots_75", "grilles", "chandeliers", "sockets"):
+            page = "P006" if key == "chandeliers" else "P005"
+            for i, item in enumerate(self.raw.get(key, [])):
+                add((self.sock_sheet_no,) if key == "sockets" else (page, "P008"),
+                    f"{key}_{i}", item["pt"] if isinstance(item, dict) else item)
+        for key in ("aps", "poe_cameras", "wireless_cameras"):
+            for i, item in enumerate(self.network_cfg.get(key, [])):
+                add((self.net_sheet_no,), f"{key}_{i}", item["pt"])
+        issues = []
+        for page, points in needed.items():
+            role = "ceil" if page in ("P005", "P006", "P008") else "plan"
+            icons = self._orig_icon_boxes.get(role, [])
+            used = set()
+            for name, point in points:
+                matches = [i for i, icon in enumerate(icons)
+                           if icon.get("drawn") and math.dist(point, icon["pt"]) <= 4.]
+                if len(matches) != 1 or matches[0] in used:
+                    issues.append(f"{page}/{name}")
+                else:
+                    used.add(matches[0])
+        return issues
 
     def _maybe_orig_box(
         self,
         pt: tuple[float, float] | None,
         explicit_box,
         default_box: tuple[float, float, float, float],
+        *, role="plan",
     ) -> tuple[float, float, float, float]:
         """Resolve real measured bounding box for --keep-orig-icons mode (#14)."""
         if explicit_box and len(explicit_box) in (2, 4):
             return _unpack_box(tuple(map(float, explicit_box)))
         if self.keep_orig_icons and pt is not None and self._orig_icon_boxes:
             best = None
-            best_d = 240.0
-            for item in self._orig_icon_boxes:
+            best_d = 4.000001
+            for item in self._orig_icon_boxes.get(role, []):
+                if not item.get("drawn"):
+                    continue
                 d = math.hypot(item["pt"][0] - pt[0], item["pt"][1] - pt[1])
                 if d < best_d:
                     best_d = d
@@ -388,7 +486,7 @@ class ScxProjectContext:
         # in Modelspace (and compensate scaled-down villas automatically via DIMLFAC = 1.0 / plan_s)!
         avail_w = (SAFE_XMAX - SAFE_XMIN) - 1800.0  # ~14800mm
         avail_h = (SAFE_YMAX - SAFE_YMIN) - 2200.0  # ~15500mm
-        max_safe_s = round(min(avail_w / rw, avail_h / rh, 1.0), 3)
+        max_safe_s = fitted_scale(rw, rh, avail_w, avail_h)
 
         auto_mode = proj.get("auto_fit", True)
         req_s = proj.get("plan_scale")
@@ -426,16 +524,23 @@ class ScxProjectContext:
         dflt = compute_block_plan_box(blk, 2.0, self.plan_s, rot=float(panel.get("rot", 0.0)), meta=self.meta)
         return self._maybe_orig_box(tuple(map(float, panel["pt"])), panel.get("box"), dflt)
 
-    def load_wall_segments(self, key: str) -> list[tuple[float, float, float, float]]:
+    def _wall_evidence(self, key: str) -> tuple[str | None, list[tuple]]:
+        from scx_bases import wall_evidence
+
         binfo = self.raw.get("bases", {}).get(key, {})
         mpath = binfo.get("meta_json")
         if mpath:
             mp = self._res_path(mpath)
             if mp.exists():
                 data = json.loads(mp.read_text(encoding="utf-8"))
-                ws = data.get("wall_segments") or data.get("segments") or []
-                return [tuple(map(float, s)) for s in ws]
-        return []
+                return wall_evidence(data, confirmed=binfo.get("walls_confirmed") is True)
+        return None, []
+
+    def wall_source(self, key: str) -> str | None:
+        return self._wall_evidence(key)[0]
+
+    def load_wall_segments(self, key: str) -> list[tuple[float, float, float, float]]:
+        return self._wall_evidence(key)[1]
 
     def curtain_box(self, cur: dict) -> tuple[float, float, float, float]:
         blk = "SCX_OPEN_CURTAIN_MOTOR" if cur.get("kind", "open") == "open" else "SCX_ROLLER_MOTOR"
@@ -526,18 +631,6 @@ def compute_all_routes(ctx: ScxProjectContext) -> dict:
             )
             cat6_routes.append(r_c6.route("WEAK_BOX", ctx.weak_box, ctx.box_weak, "SMART_BOX", ctx.smart_box, ctx.box_smart))
 
-    # --- P003 DALI Star ---
-    if routes_cfg.get("p003_dali"):
-        p3_dali_named = []
-        for k, raw in routes_cfg["p003_dali"].items():
-            pts = [tuple(map(float, p)) for p in raw]
-            tr = trim_polyline_endpoints(pts, start_half=ctx.box_smart, end_half=ctx.box_hatch, margin=0.0, start_center=ctx.smart_box, end_center=ctx.ac_hatches[k])
-            p3_dali_named.append((k, tr))
-    else:
-        p3_dali_named = auto_route_star_planar(
-            "SMART_BOX", ctx.smart_box, ctx.box_smart, ctx.ac_hatches, ctx.box_hatch, p3_all_obs, clearance=55.0, pre_reserved=cat6_routes
-        )
-
     # --- P003 KNX Hand-in-Hand ---
     if routes_cfg.get("p003_knx_segments"):
         eib_routes: list[tuple[str, list[tuple[float, float]]]] = []
@@ -552,7 +645,35 @@ def compute_all_routes(ctx: ScxProjectContext) -> dict:
                 path = route_edge_to_edge(pa, pb, ba, bb, horiz_first=bool(seg.get("horiz_first", True)), via_x=seg.get("via_x"), via_y=seg.get("via_y"), margin=0.0)
             eib_routes.append((f"{a_id}->{b_id}", path))
     else:
-        eib_routes = auto_route_knx_hand_in_hand("SMART_BOX", ctx.smart_box, ctx.box_smart, knx_devs, p3_all_obs, clearance=55.0)
+        eib_routes = auto_route_knx_hand_in_hand("SMART_BOX", ctx.smart_box, ctx.box_smart, knx_devs, p3_all_obs, clearance=55.0, plan_s=ctx.plan_s)
+
+    # --- P003 DALI Star ---
+    if routes_cfg.get("p003_dali"):
+        p3_dali_named = []
+        for k, raw in routes_cfg["p003_dali"].items():
+            pts = [tuple(map(float, p)) for p in raw]
+            tr = trim_polyline_endpoints(pts, start_half=ctx.box_smart, end_half=ctx.box_hatch, margin=0.0, start_center=ctx.smart_box, end_center=ctx.ac_hatches[k])
+            p3_dali_named.append((k, tr))
+    else:
+        p3_dali_named = auto_route_star_planar(
+            "SMART_BOX", ctx.smart_box, ctx.box_smart, ctx.ac_hatches, ctx.box_hatch, p3_all_obs, clearance=55.0, pre_reserved=cat6_routes,
+            plan_s=ctx.plan_s, reserved_width=30., other_system=eib_routes,
+        )
+
+    # Embedded cable names occupy more space than the polyline widths.
+    # Keep user-drawn paths and the KNX chain fixed.
+    if cat6_routes and not routes_cfg.get("p003_cat6"):
+        cat6_routes[0] = space_cable_text(
+            "CAT6", cat6_routes[0], [], p3_all_obs, ("WEAK_BOX", "SMART_BOX"),
+            ctx.plan_s, pitch=55., clearance=40., movable_end=-1,
+            other=eib_routes + p3_dali_named)
+    if not routes_cfg.get("p003_dali"):
+        for j, (key, path) in enumerate(p3_dali_named):
+            peers = p3_dali_named[:j] + p3_dali_named[j+1:]
+            p3_dali_named[j] = (key, space_cable_text(
+                key, path, peers, p3_all_obs, ("SMART_BOX", key), ctx.plan_s, pitch=85.,
+                clearance=40., movable_end=0,
+                other=eib_routes + [("CAT6", p) for p in cat6_routes]))
 
     # --- P004 Power ---
     aux_220v_list = ctx.raw.get("aux_220v_devices", [])
@@ -594,7 +715,7 @@ def compute_all_routes(ctx: ScxProjectContext) -> dict:
                 bvr_busy.add("W")
         p4_feeders_named = auto_route_star_planar(
             "SMART_BOX", ctx.smart_box, ctx.box_smart, ctx.ac_hatches, ctx.box_hatch, p4_obs,
-            clearance=60.0, pre_reserved=[bvr4], busy_sides=bvr_busy,
+            clearance=60.0, pre_reserved=[bvr4], busy_sides=bvr_busy, plan_s=ctx.plan_s, reserved_width=22.,
         )
 
     # --- P004 Auxiliary 220V Reserved Circuits (iPad wall power / HomePod ceiling power from POWER_BOX!) ---
@@ -628,32 +749,13 @@ def compute_all_routes(ctx: ScxProjectContext) -> dict:
                     bvr_pwr_busy.add("E")
                 elif abs(dx_b + lx_p) <= 25.0:
                     bvr_pwr_busy.add("W")
-            # Route each aux 220V device from POWER_BOX with exact port injection & planar reservation
-            all_p4_pts = [pt for _, pt, _ in p4_obs]
-            bnds4_a = (
-                min(x for x, _ in all_p4_pts) - 1600.0,
-                min(y for _, y in all_p4_pts) - 1600.0,
-                max(x for x, _ in all_p4_pts) + 1600.0,
-                max(y for _, y in all_p4_pts) + 1600.0,
-            )
-            ex_xs = [ctx.power_box[0]] + [float(a["pt"][0]) for a in aux_220v_list]
-            ex_ys = [ctx.power_box[1]] + [float(a["pt"][1]) for a in aux_220v_list]
-            r_aux = OrthogonalGridRouter(bnds4_a, p4_obs, step=85.0, dev_clearance=55.0, exact_xs=ex_xs, exact_ys=ex_ys)
-            p4_existing_named: list[tuple[str, list[tuple[float, float]]]] = [("BVR4", bvr4)] + [(f"FEEDER_{k}", wp) for k, wp in p4_feeders_named]
-            for rw in p4_pre:
-                r_aux.reserve_path(rw, halo=1)
-            for aux in sorted(aux_220v_list, key=lambda a: math.hypot(a["pt"][0] - ctx.power_box[0], a["pt"][1] - ctx.power_box[1])):
-                aid = aux["id"]
-                apt = tuple(map(float, aux["pt"]))
-                abx = ctx.aux_220v_box(aux)
-                path = r_aux.route(
-                    "POWER_BOX", ctx.power_box, ctx.box_power, f"AUX_{aid}", apt, abx,
-                    start_side="W" if "W" not in bvr_pwr_busy else None,
-                    existing_named=p4_existing_named,
-                )
-                r_aux.reserve_path(path, halo=1)
-                p4_existing_named.append((f"AUX220_{aid}", path))
-                p4_aux_named.append((aid, path))
+            targets = {f"AUX_{a['id']}": tuple(map(float, a["pt"])) for a in aux_220v_list}
+            boxes = {f"AUX_{a['id']}": ctx.aux_220v_box(a) for a in aux_220v_list}
+            fan = auto_route_star_planar(
+                "POWER_BOX", ctx.power_box, ctx.box_power, targets, (0., 0.), p4_obs,
+                clearance=60., pre_reserved=p4_pre, busy_sides=bvr_pwr_busy,
+                plan_s=ctx.plan_s, target_boxes=boxes, reserved_width=22.)
+            p4_aux_named = [(tag.removeprefix("AUX_"), path) for tag, path in fan]
 
     # --- P005 Dual-Track DALI Lighting ---
     if routes_cfg.get("p005_chains"):
@@ -661,7 +763,7 @@ def compute_all_routes(ctx: ScxProjectContext) -> dict:
         p5_pairs = []
         for idx, ch in enumerate(routes_cfg["p005_chains"]):
             kname = ch["hatch"]
-            op, bp = _make_dual_pair([tuple(map(float, p)) for p in ch["pts"]], ctx.ac_hatches[kname], ctx.box_hatch, offset_dist=float(ch.get("offset", 75.0)))
+            op, bp = _make_dual_pair([tuple(map(float, p)) for p in ch["pts"]], ctx.ac_hatches[kname], ctx.box_hatch, offset_dist=float(ch.get("offset", max(75., 24. / ctx.plan_s))))
             p5_pairs.append((f"{kname}_{idx}", op, bp))
     else:
         dali_fix = (
@@ -669,14 +771,14 @@ def compute_all_routes(ctx: ScxProjectContext) -> dict:
             + [tuple(map(float, p)) for p in ctx.raw.get("spots_55", [])]
             + [tuple(map(float, g["pt"])) for g in ctx.raw.get("grilles", [])]
         )
-        p5_pairs = auto_route_p005_lighting(ctx.ac_hatches, ctx.box_hatch, dali_fix, offset_dist=75.0)
+        p5_pairs = auto_route_p005_lighting(ctx.ac_hatches, ctx.box_hatch, dali_fix, offset_dist=max(75., 24. / ctx.plan_s), plan_s=ctx.plan_s)
 
     def _resolve_led_start_pt(st: dict) -> tuple[float, float]:
         """Linear LED strips MUST be powered at a physical endpoint (p1 or p2), never mid-strip!"""
         p1 = tuple(map(float, st["p1"]))
         p2 = tuple(map(float, st["p2"]))
         is_rect = str(st.get("kind", "LINE")).upper() == "RECT"
-        if is_rect or st.get("allow_mid_tap"):
+        if is_rect:
             if st.get("start_pt"):
                 return tuple(map(float, st["start_pt"]))
             corners = [p1, (p2[0], p1[1]), p2, (p1[0], p2[1])]
@@ -705,24 +807,31 @@ def compute_all_routes(ctx: ScxProjectContext) -> dict:
             tr = trim_polyline_endpoints(raw, start_half=(0.0, 0.0), end_half=ctx.box_hatch, margin=0.0, end_center=ctx.ac_hatches[kname])
             lnm = f"L{idx}_{kname}"
             p6_loops.append((lnm, raw[0], tr))
-            p6_loop_meta[lnm] = {"cores": int(lp.get("cores", 3)), "label": str(lp.get("wire_label", ""))}
+            p6_loop_meta[lnm] = {"cores": lp["cores"], "label": lp.get("wire_label", ""),
+                                  "label_pt": lp.get("label_pt"), "device_id": lp["device_id"]}
     else:
         starts: list[tuple[str, tuple[float, float], str | None]] = []
         p6_strip_lines: list[tuple[tuple[float, float], tuple[float, float]]] = []
         for idx, st in enumerate(ctx.raw.get("leds_ceiling", [])):
             lnm = f"LED{idx}"
             starts.append((lnm, _resolve_led_start_pt(st), st.get("hatch")))
-            p6_loop_meta[lnm] = {"cores": int(st.get("cores", 3)), "label": str(st.get("wire_label", "")), "label_pt": st.get("label_pt")}
+            p6_loop_meta[lnm] = {"cores": int(st.get("cores", 3)), "label": st.get("wire_label", ""),
+                                  "label_pt": st.get("label_pt"), "device_id": st.get("id", lnm)}
             if str(st.get("kind", "LINE")).upper() != "RECT":
                 p6_strip_lines.append((tuple(map(float, st["p1"])), tuple(map(float, st["p2"]))))
         for idx, ch in enumerate(ctx.raw.get("chandeliers", [])):
             cpt, ch_hatch = _parse_chandelier(ch)
             lnm = f"CH{idx}"
             starts.append((lnm, cpt, ch_hatch))
-            p6_loop_meta[lnm] = {"cores": 3, "label": ""}
-        p6_loops = auto_route_p006_loops(ctx.ac_hatches, ctx.box_hatch, starts, clearance=40.0, strip_lines=p6_strip_lines)
+            p6_loop_meta[lnm] = {"cores": 3, "label": "",
+                                  "device_id": ch.get("id", lnm) if isinstance(ch, dict) else lnm}
+        p6_loops = auto_route_p006_loops(ctx.ac_hatches, ctx.box_hatch, starts, clearance=40.0, strip_lines=p6_strip_lines,
+                                        chandelier_box=ctx.box_chandelier, plan_s=ctx.plan_s,
+                                        widths={key: 24. if item["cores"] == 5 else 20.
+                                                for key, item in p6_loop_meta.items()})
 
     # --- P007 Woodwork LED Independent Sky-Blue Loops (#09) ---
+    p7_loop_meta = {}
     p7_loops: list[tuple[str, tuple[float, float], list[tuple[float, float]]]] = []
     if ctx.wood_loops_enabled and ctx.raw.get("leds_wood"):
         if routes_cfg.get("p007_loops"):
@@ -730,20 +839,24 @@ def compute_all_routes(ctx: ScxProjectContext) -> dict:
                 kname = lp["hatch"]
                 raw = simplify_ortho_polyline([tuple(map(float, p)) for p in lp["pts"]])
                 tr = trim_polyline_endpoints(raw, start_half=(0.0, 0.0), end_half=ctx.box_hatch, margin=0.0, end_center=ctx.ac_hatches[kname])
+                p7_loop_meta[f"WL{idx}"] = {"device_id": lp["device_id"]}
                 p7_loops.append((f"WL{idx}_{kname}", raw[0], tr))
         else:
             w_starts: list[tuple[str, tuple[float, float], str | None]] = []
             p7_strip_lines: list[tuple[tuple[float, float], tuple[float, float]]] = []
             for idx, st in enumerate(ctx.raw.get("leds_wood", [])):
+                p7_loop_meta[f"WLED{idx}"] = {"device_id": st.get("id", f"WLED{idx}")}
                 w_starts.append((f"WLED{idx}", _resolve_led_start_pt(st), st.get("hatch")))
                 if str(st.get("kind", "LINE")).upper() != "RECT":
                     p7_strip_lines.append((tuple(map(float, st["p1"])), tuple(map(float, st["p2"]))))
-            p7_loops = auto_route_p006_loops(ctx.ac_hatches, ctx.box_hatch, w_starts, clearance=40.0, strip_lines=p7_strip_lines)
+            p7_loops = auto_route_p006_loops(ctx.ac_hatches, ctx.box_hatch, w_starts, clearance=40.0, strip_lines=p7_strip_lines, plan_s=ctx.plan_s)
 
     # --- P009 Network & Security Balanced 3-Side CAT6 Fanout (#15) ---
     p9_cat6: list[tuple[str, list[tuple[float, float]]]] = []
     if ctx.net_sheet_no and ctx.weak_box:
         net_cfg = ctx.network_cfg
+        if net_cfg.get("aps") or net_cfg.get("poe_cameras"):
+            print("[E13 REVIEW] Verify AP / PoE ports against device outlines and highlight rings in PDF.")
         wired_nodes: list[tuple[str, tuple[float, float], tuple[float, ...]]] = []
         net_obs: list[tuple[str, tuple[float, float], tuple[float, ...]]] = [("WEAK_BOX", ctx.weak_box, ctx.box_weak)]
         if net_cfg.get("include_smart_box", True):
@@ -774,7 +887,13 @@ def compute_all_routes(ctx: ScxProjectContext) -> dict:
                     tr = trim_polyline_endpoints([tuple(map(float, p)) for p in raw], start_half=ctx.box_weak, end_half=bx, margin=0.0, start_center=ctx.weak_box, end_center=pt)
                     p9_cat6.append((f"CAT6_{nid}", tr))
         else:
-            p9_cat6 = auto_route_network_balanced("WEAK_BOX", ctx.weak_box, ctx.box_weak, wired_nodes, net_obs, clearance=45.0)
+            p9_cat6 = auto_route_network_balanced("WEAK_BOX", ctx.weak_box, ctx.box_weak, wired_nodes, net_obs, clearance=45.0, plan_s=ctx.plan_s)
+
+            for j, (key, path) in enumerate(p9_cat6):
+                peers = p9_cat6[:j] + p9_cat6[j+1:]
+                p9_cat6[j] = (key, space_cable_text(
+                    key, path, peers, net_obs, ("WEAK_BOX", key.removeprefix("CAT6_")),
+                    ctx.plan_s, pitch=65., clearance=25.))
 
     return {
         "p3_cat6": cat6_routes,
@@ -787,26 +906,55 @@ def compute_all_routes(ctx: ScxProjectContext) -> dict:
         "p6_loops": p6_loops,
         "p6_loop_meta": p6_loop_meta,
         "p7_loops": p7_loops,
+        "p7_loop_meta": p7_loop_meta,
         "p9_cat6": p9_cat6,
     }
 
 
-def run_five_qa_gates(ctx: ScxProjectContext, r: dict) -> tuple[int, int, int, int, int]:
-    """Run ALL FIVE hard geometric & engineering QA gates before touching AutoCAD!
+def all_paths(routes):
+    yield "BVR4", routes["p4_bvr4"]
+    for key in ("p3_dali", "p3_eib", "p4_aux_220v", "p4_feeders", "p9_cat6"):
+        yield from routes.get(key, [])
+    for pts in routes["p3_cat6"]:
+        yield "P003 CAT6", pts
+    for name, a, b in routes["p5_pairs"]:
+        yield name, a
+        yield name, b
+    for key in ("p6_loops", "p7_loops"):
+        for name, _, pts in routes.get(key, []):
+            yield name, pts
 
-    Returns (crossings, wire_device_overlaps, endpoint_gaps, missing_coverage, layout_violations).
-    """
+
+def extra_points(ctx):
+    for key in ("leds_ceiling", "leds_wood"):
+        for strip in ctx.raw.get(key, []):
+            for field in ("p1", "p2", "label_pt"):
+                if field in strip:
+                    yield key, strip[field]
+    for key in ("sockets", "room_labels", "panels", "curtains", "sensors", "grilles", "aux_220v_devices"):
+        for item in ctx.raw.get(key, []):
+            yield key, item["pt"]
+    for key in ("spots_55", "spots_75"):
+        for point in ctx.raw.get(key, []):
+            yield key, point
+    for ch in ctx.raw.get("chandeliers", []):
+        yield "chandelier", _parse_chandelier(ch)[0]
+
+
+def _p003_geometry(ctx, r):
     hatches_devs = [(k, pt, ctx.box_hatch) for k, pt in ctx.ac_hatches.items()]
     p3_devs: list[tuple[str, tuple[float, float], tuple[float, ...]]] = [("SMART_BOX", ctx.smart_box, ctx.box_smart)]
     if ctx.weak_box:
         p3_devs.append(("WEAK_BOX", ctx.weak_box, ctx.box_weak))
     p3_devs.extend(hatches_devs)
+    knx_only_devs = [p3_devs[0]]
     for p in ctx.raw.get("panels", []):
-        p3_devs.append((f"PANEL_{p['id']}", tuple(map(float, p["pt"])), ctx.panel_box(p)))
+        knx_only_devs.append((f"PANEL_{p['id']}", tuple(map(float, p["pt"])), ctx.panel_box(p)))
     for s in ctx.raw.get("sensors", []):
-        p3_devs.append((f"SENSOR_{s['id']}", tuple(map(float, s["pt"])), ctx.sensor_box(s)))
+        knx_only_devs.append((f"SENSOR_{s['id']}", tuple(map(float, s["pt"])), ctx.sensor_box(s)))
     for c in ctx.raw.get("curtains", []):
-        p3_devs.append((f"CURTAIN_{c['id']}", tuple(map(float, c["pt"])), ctx.curtain_box(c)))
+        knx_only_devs.append((f"CURTAIN_{c['id']}", tuple(map(float, c["pt"])), ctx.curtain_box(c)))
+    p3_devs.extend(knx_only_devs[1:])
     for aux in ctx.raw.get("aux_220v_devices", []):
         if aux.get("show_on_p003", True):
             p3_devs.append((f"AUX_{aux['id']}", tuple(map(float, aux["pt"])), ctx.aux_220v_box(aux)))
@@ -816,6 +964,10 @@ def run_five_qa_gates(ctx: ScxProjectContext, r: dict) -> tuple[int, int, int, i
         + [(f"DALI_{k}", wp) for k, wp in r["p3_dali"]]
         + [(f"EIB_{nm}", wp) for nm, wp in r["p3_eib"]]
     )
+    return hatches_devs, p3_devs, knx_only_devs, p3_all
+
+
+def _p004_geometry(ctx, r, hatches_devs):
     p4_aux_devs = [(f"AUX_{a['id']}", tuple(map(float, a["pt"])), ctx.aux_220v_box(a)) for a in ctx.raw.get("aux_220v_devices", [])]
     p4_devs = [("POWER_BOX", ctx.power_box, ctx.box_power), ("SMART_BOX", ctx.smart_box, ctx.box_smart)] + hatches_devs + p4_aux_devs
     p4_all = (
@@ -823,17 +975,15 @@ def run_five_qa_gates(ctx: ScxProjectContext, r: dict) -> tuple[int, int, int, i
         + [(f"FEEDER_{k}", wp) for k, wp in r["p4_feeders"]]
         + [(f"AUX220_{aid}", wp) for aid, wp in r.get("p4_aux_220v", [])]
     )
-    p5_all = []
-    for nm, op, bp in r["p5_pairs"]:
-        p5_all.append((f"O_{nm}", op))
-        p5_all.append((f"B_{nm}", bp))
-    p6_all = [(nm, lp) for nm, _, lp in r["p6_loops"]]
-    p7_all = [(nm, lp) for nm, _, lp in r.get("p7_loops", [])]
-    p9_all = [(nm, wp) for nm, wp in r.get("p9_cat6", [])]
+    return p4_devs, p4_all
+
+
+def _network_devices(ctx):
     p9_devs: list[tuple[str, tuple[float, float], tuple[float, ...]]] = []
-    if ctx.net_sheet_no and ctx.weak_box:
-        p9_devs.append(("WEAK_BOX", ctx.weak_box, ctx.box_weak))
-        if ctx.network_cfg.get("include_smart_box", True):
+    if ctx.net_sheet_no:
+        if ctx.weak_box:
+            p9_devs.append(("WEAK_BOX", ctx.weak_box, ctx.box_weak))
+        if ctx.weak_box and ctx.network_cfg.get("include_smart_box", True):
             p9_devs.append(("SMART_BOX", ctx.smart_box, ctx.box_smart))
         for idx, ap in enumerate(ctx.network_cfg.get("aps", [])):
             pt = tuple(map(float, ap["pt"]))
@@ -844,10 +994,29 @@ def run_five_qa_gates(ctx: ScxProjectContext, r: dict) -> tuple[int, int, int, i
         for idx, wcam in enumerate(ctx.network_cfg.get("wireless_cameras", [])):
             pt = tuple(map(float, wcam["pt"]))
             p9_devs.append((wcam.get("id", f"WCAM{idx+1}"), pt, ctx._maybe_orig_box(pt, wcam.get("box"), ctx.box_net_node)))
+    return p9_devs
+
+
+def run_five_qa_gates(ctx: ScxProjectContext, r: dict) -> tuple[int, int, int, int, int]:
+    """Run ALL FIVE hard geometric & engineering QA gates before touching AutoCAD!
+
+    Returns (crossings, wire_device_overlaps, endpoint_gaps, missing_coverage, layout_violations).
+    """
+    hatches_devs, p3_devs, knx_only_devs, p3_all = _p003_geometry(ctx, r)
+    p4_devs, p4_all = _p004_geometry(ctx, r, hatches_devs)
+    p5_all = []
+    for nm, op, bp in r["p5_pairs"]:
+        p5_all.append((f"O_{nm}", op))
+        p5_all.append((f"B_{nm}", bp))
+    p6_all = [(nm, lp) for nm, _, lp in r["p6_loops"]]
+    p7_all = [(nm, lp) for nm, _, lp in r.get("p7_loops", [])]
+    p9_all = [(nm, wp) for nm, wp in r.get("p9_cat6", [])]
+    p9_devs = _network_devices(ctx)
 
     # --- GATE 1: Intra-system Wire Crossings + Single-Polyline 180-deg Self-Overlaps (#08) ---
     x_p3k = find_ortho_crossings([(nm, wp) for nm, wp in r["p3_eib"]])
     x_p3d = find_ortho_crossings([(k, wp) for k, wp in r["p3_dali"]])
+    x_p3c = find_ortho_crossings([(f"CAT6_{i}", wp) for i, wp in enumerate(r["p3_cat6"])])
     x_p3_cross_sys = [
         c for c in find_ortho_crossings(p3_all)
         if c[0].split("_", 1)[0] != c[1].split("_", 1)[0]
@@ -857,19 +1026,53 @@ def run_five_qa_gates(ctx: ScxProjectContext, r: dict) -> tuple[int, int, int, i
     x_p6 = find_ortho_crossings(p6_all)
     x_p7 = find_ortho_crossings(p7_all)
     x_p9 = find_ortho_crossings(p9_all)
-    n_cross = len(x_p3k) + len(x_p3d) + len(x_p4) + len(x_p5) + len(x_p6) + len(x_p7) + len(x_p9)
-    print(f"[QA GATE 1 — Crossings & Self-180] P003_KNX={len(x_p3k)}, P003_DALI={len(x_p3d)}, P003_CROSS_SYS={len(x_p3_cross_sys)} (advisory), P004={len(x_p4)}, P005={len(x_p5)}, P006={len(x_p6)}, P007={len(x_p7)}, P009={len(x_p9)}")
-    for tag, xs in (("P003_KNX", x_p3k), ("P003_DALI", x_p3d), ("P003_CROSS_SYS", x_p3_cross_sys), ("P004", x_p4), ("P005", x_p5), ("P006", x_p6), ("P007", x_p7), ("P009", x_p9)):
+    hard_crossings = (("P003_KNX", x_p3k), ("P003_DALI", x_p3d), ("P003_CAT6", x_p3c),
+                      ("P004", x_p4), ("P005", x_p5), ("P006", x_p6), ("P007", x_p7), ("P009", x_p9))
+    systems = ([pair for pair in p3_all if pair[0].startswith("EIB_")],
+               [pair for pair in p3_all if pair[0].startswith("DALI_")],
+               [pair for pair in p3_all if pair[0].startswith("CAT6_")],
+               p4_all, p5_all, p6_all, p7_all, p9_all)
+    widths = {"BVR4": 22., "CAT6_0": 30.}
+    for name, _ in p6_all:
+        meta = r["p6_loop_meta"]
+        if int(meta.get(name, meta.get(name.split("_")[0], {})).get("cores", 3)) == 5:
+            widths[name] = 24.
+    stroke_hits = [problem for system in systems for problem in wire_issues(system, ctx.plan_s, widths)]
+    n_cross = sum(len(xs) for _, xs in hard_crossings) + len(stroke_hits)
+    for problem in stroke_hits[:8]:
+        print(f"   [WIRE] {problem}")
+    summary = ", ".join(f"{tag}={len(xs)}" for tag, xs in hard_crossings)
+    print(f"[QA GATE 1 — Crossings & Self-180] {summary}, P003_CROSS_SYS={len(x_p3_cross_sys)} (advisory)")
+    for tag, xs in (*hard_crossings, ("P003_CROSS_SYS", x_p3_cross_sys)):
         for a, bn, cx, cy in xs[:8]:
             print(f"   [CROSS {tag}] {a} x {bn} @ ({cx:.0f}, {cy:.0f})")
 
     # --- GATE 2: Wire vs Non-Target Device Overlaps ---
-    ov_p3 = find_wire_device_overlaps(p3_all, p3_devs, clearance=40.0)
-    ov_p4 = find_wire_device_overlaps(p4_all, p4_devs, clearance=45.0)
-    ov_p5 = find_wire_device_overlaps(p5_all, hatches_devs, clearance=30.0)
-    ov_p6 = find_wire_device_overlaps(p6_all, hatches_devs, clearance=30.0)
-    ov_p7 = find_wire_device_overlaps(p7_all, hatches_devs, clearance=30.0)
-    ov_p9 = find_wire_device_overlaps(p9_all, p9_devs, clearance=25.0) if p9_all else []
+    # Routing may infer an endpoint during search. Final checks must use the declared device.
+    knx_ids = {item["id"]: prefix + item["id"] for key, prefix in (
+        ("panels", "PANEL_"), ("curtains", "CURTAIN_"), ("sensors", "SENSOR_"))
+        for item in ctx.raw.get(key, [])}
+    knx_ids.update(SMART_BOX="SMART_BOX", smart_box="SMART_BOX")
+    t3 = {f"CAT6_{i}": ("WEAK_BOX", "SMART_BOX") for i in range(len(r["p3_cat6"]))}
+    t3.update({f"DALI_{key}": ("SMART_BOX", key) for key, _ in r["p3_dali"]})
+    t3.update({f"EIB_{edge}": tuple(knx_ids[n] for n in edge.split("->", 1)) for edge, _ in r["p3_eib"]})
+    t4 = {"BVR4": ("POWER_BOX", "SMART_BOX")}
+    t4.update({f"FEEDER_{key}": ("SMART_BOX", key) for key, _ in r["p4_feeders"]})
+    t4.update({f"AUX220_{key}": ("POWER_BOX", "AUX_"+key) for key, _ in r["p4_aux_220v"]})
+    t5 = {n: (n[2:].rsplit("_", 1)[0], None) for n, _ in p5_all}
+    tl = {n: (None, n.split("_", 1)[1]) for n, _ in p6_all + p7_all}
+    t9 = {n: ("WEAK_BOX", n.removeprefix("CAT6_")) for n, _ in p9_all}
+    ov_p3 = find_wire_device_overlaps(p3_all, p3_devs, clearance=40.0, endpoint_tol=4., targets=t3)
+    ov_p4 = find_wire_device_overlaps(p4_all, p4_devs, clearance=45.0, endpoint_tol=4., targets=t4)
+    ov_p5 = find_wire_device_overlaps(p5_all, hatches_devs, clearance=30.0, endpoint_tol=4., targets=t5)
+    ov_p6 = find_wire_device_overlaps(p6_all, hatches_devs, clearance=30.0, endpoint_tol=4., targets=tl)
+    lamps = [(f"CH{i}", _parse_chandelier(item)[0], ctx.box_chandelier)
+             for i, item in enumerate(ctx.raw.get("chandeliers", []))]
+    for name, start, pts in r["p6_loops"]:
+        others = [lamp for lamp in lamps if lamp[1] != tuple(start)]
+        ov_p6.extend(find_wire_device_overlaps([(name, pts)], others, clearance=30., endpoint_tol=-1.))
+    ov_p7 = find_wire_device_overlaps(p7_all, hatches_devs, clearance=30.0, endpoint_tol=4., targets=tl)
+    ov_p9 = find_wire_device_overlaps(p9_all, p9_devs, clearance=25.0, endpoint_tol=4., targets=t9) if p9_all else []
     n_ov = len(ov_p3) + len(ov_p4) + len(ov_p5) + len(ov_p6) + len(ov_p7) + len(ov_p9)
     print(f"[QA GATE 2 — Wire/Device Overlaps] P003={len(ov_p3)}, P004={len(ov_p4)}, P005={len(ov_p5)}, P006={len(ov_p6)}, P007={len(ov_p7)}, P009={len(ov_p9)}")
     for tag, ovs in (("P003", ov_p3), ("P004", ov_p4), ("P005", ov_p5), ("P006", ov_p6), ("P007", ov_p7), ("P009", ov_p9)):
@@ -886,40 +1089,13 @@ def run_five_qa_gates(ctx: ScxProjectContext, r: dict) -> tuple[int, int, int, i
                 bn, bd = dn, d
         return bn, bd
 
-    gaps = []
-    for wn, wp in p3_all:
-        for side, ep in (("start", wp[0]), ("end", wp[-1])):
-            dn, d = _nearest_gap(ep, p3_devs)
-            if d > 4.0:
-                gaps.append(("P003", f"{wn}.{side}", dn, d))
-    for wn, wp in p4_all:
-        for side, ep in (("start", wp[0]), ("end", wp[-1])):
-            dn, d = _nearest_gap(ep, p4_devs)
-            if d > 4.0:
-                gaps.append(("P004", f"{wn}.{side}", dn, d))
-    for wn, wp in p5_all:
-        dn, d = _nearest_gap(wp[0], hatches_devs)
-        if d > 4.0:
-            gaps.append(("P005", f"{wn}.start", dn, d))
-    for wn, _, lp in r["p6_loops"]:
-        dn, d = _nearest_gap(lp[-1], hatches_devs)
-        if d > 4.0:
-            gaps.append(("P006", f"{wn}.end", dn, d))
-    for wn, _, lp in r.get("p7_loops", []):
-        dn, d = _nearest_gap(lp[-1], hatches_devs)
-        if d > 4.0:
-            gaps.append(("P007", f"{wn}.end", dn, d))
-    for wn, wp in p9_all:
-        for side, ep in (("start", wp[0]), ("end", wp[-1])):
-            dn, d = _nearest_gap(ep, p9_devs)
-            if d > 4.0:
-                gaps.append(("P009", f"{wn}.{side}", dn, d))
+    gaps = endpoint_issues(ctx, r, p9_devs)
     print(f"[QA GATE 3 — Endpoint Gaps >4mm] total={len(gaps)}")
-    for tag, wn, dn, d in gaps[:8]:
-        print(f"   [GAP {tag}] {wn} -> {dn}: {d:.1f}mm")
+    for issue in gaps[:8]:
+        print(f"   [E03] {issue}")
 
     # --- GATE 4: 100% Engineering Coverage (BLOCKS unwired spotlights/devices!) ---
-    missing: list[str] = []
+    missing = coverage_issues(ctx, r)
     # 4a. P005: EVERY DALI spotlight & grille MUST lie within <=25mm of an orange wire!
     orange_polys = [op for _, op, _ in r["p5_pairs"]]
     dali_fix = (
@@ -936,16 +1112,13 @@ def run_five_qa_gates(ctx: ScxProjectContext, r: dict) -> tuple[int, int, int, i
         missing.extend([f"P005 unwired {u}" for u in unwired_lights])
 
     # 4b. P003: EVERY KNX device must be reachable from SMART_BOX via EIB segments!
-    adj: dict[str, set[str]] = {"SMART_BOX": set()}
-    knx_only_devs = [("SMART_BOX", ctx.smart_box, ctx.box_smart)]
-    for dn, pt, bx in p3_devs:
-        if dn.startswith(("PANEL_", "SENSOR_", "CURTAIN_")):
-            knx_only_devs.append((dn, pt, bx))
-            adj[dn] = set()
+    adj: dict[str, set[str]] = {dn: set() for dn, _, _ in knx_only_devs}
     for _, wp in r["p3_eib"]:
+        if len(wp) < 2:
+            continue
         d_a, da = _nearest_gap(wp[0], knx_only_devs)
         d_b, db = _nearest_gap(wp[-1], knx_only_devs)
-        if da <= 18.0 and db <= 18.0 and d_a != d_b:
+        if da <= 4.0 and db <= 4.0 and d_a != d_b:
             adj.setdefault(d_a, set()).add(d_b)
             adj.setdefault(d_b, set()).add(d_a)
     vis = {"SMART_BOX"}
@@ -992,8 +1165,8 @@ def run_five_qa_gates(ctx: ScxProjectContext, r: dict) -> tuple[int, int, int, i
         print(f"   [MISSING] {m}")
 
     # --- Terminal Dogleg Diagnostic (#03) ---
-    doglegs = find_terminal_doglegs(p3_all + p4_all + p6_all + p7_all + p9_all, max_dogleg=85.0)
-    print(f"[QA INFO — Terminal Doglegs <85mm] count={len(doglegs)}")
+    doglegs = find_terminal_doglegs(p3_all + p4_all + p5_all + p6_all + p7_all + p9_all, max_dogleg=85.0)
+    print(f"[QA INFO — Terminal Doglegs <85mm] count={len(doglegs)} (advisory)")
     for dnm, dlen, dx, dy in doglegs[:6]:
         print(f"   [DOGLEG] {dnm} step={dlen:.1f}mm @ ({dx:.0f}, {dy:.0f})")
 
@@ -1003,7 +1176,11 @@ def run_five_qa_gates(ctx: ScxProjectContext, r: dict) -> tuple[int, int, int, i
     wall_hubs = [("POWER_BOX", ctx.power_box, ctx.box_power), ("SMART_BOX", ctx.smart_box, ctx.box_smart)]
     if ctx.weak_box:
         wall_hubs.append(("WEAK_BOX", ctx.weak_box, ctx.box_weak))
-    for tag, devs in (("HUBS", wall_hubs), ("P003", p3_devs), ("P004", p4_devs)):
+    sockets = [(f"SOCKET_{i}", sk["pt"], compute_block_plan_box(sk.get("block", "SCX_SOCKET_STD"),
+                float(sk.get("scale", 22.)), ctx.plan_s, rot=sk.get("rot", 0.), meta=ctx.meta))
+               for i, sk in enumerate(ctx.raw.get("sockets", []))]
+    for tag, devs in (("HUBS", wall_hubs), ("P003", p3_devs), ("P004", p4_devs),
+                      ("P006", lamps), ("P009", p9_devs), (ctx.sock_sheet_no, sockets)):
         for i in range(len(devs)):
             n1, (x1, y1), b1 = devs[i]
             lx1, by1, rx1, ty1 = _unpack_box(b1)
@@ -1016,13 +1193,24 @@ def run_five_qa_gates(ctx: ScxProjectContext, r: dict) -> tuple[int, int, int, i
                         layout_errs.append(err)
 
     # 5b. Canvas bounds check (all devices must stay strictly inside [SAFE_XMIN..SAFE_XMAX, SAFE_YMIN..SAFE_YMAX])
-    for dn, (rx, ry), bx in p3_devs + p4_devs:
+    fixtures = [(name, pt, (0., 0.)) for name, pt in dali_fix]
+    for dn, (rx, ry), bx in p3_devs + p4_devs + p9_devs + sockets + lamps + fixtures:
         lx, by, rx_b, ty = _unpack_box(bx)
         px0, py0 = ctx.pt(0.0, rx - lx, ry - by)
         px1, py1 = ctx.pt(0.0, rx + rx_b, ry + ty)
         if px0 < SAFE_XMIN - 150 or px1 > SAFE_XMAX + 150 or py0 < SAFE_YMIN - 150 or py1 > SAFE_YMAX + 150:
             layout_errs.append(f"Out of safe A3 canvas: {dn} -> X=[{px0:.0f}..{px1:.0f}] Y=[{py0:.0f}..{py1:.0f}]")
 
+    for name, points in all_paths(r):
+        for point in points:
+            px, py = ctx.pt(0., *point)
+            if not (SAFE_XMIN-150 <= px <= SAFE_XMAX+150 and SAFE_YMIN-150 <= py <= SAFE_YMAX+150):
+                layout_errs.append(f"E14 {name} outside plan viewport")
+                break
+    for name, point in extra_points(ctx):
+        px, py = ctx.pt(0., *point)
+        if not (SAFE_XMIN-150 <= px <= SAFE_XMAX+150 and SAFE_YMIN-150 <= py <= SAFE_YMAX+150):
+            layout_errs.append(f"E14 {name} outside plan viewport")
     print(f"[QA GATE 5 — Layout Integrity (No Stacked Devices / Inside Frame)] issues={len(layout_errs)}")
     for le in layout_errs[:10]:
         print(f"   [LAYOUT] {le}")
@@ -1030,14 +1218,88 @@ def run_five_qa_gates(ctx: ScxProjectContext, r: dict) -> tuple[int, int, int, i
     return n_cross, n_ov, len(gaps), len(missing), len(layout_errs)
 
 
+def schematic_preview(ctx, code):
+    """Offline geometry only. Show measured insert envelopes and labels, never claim print fidelity."""
+    from PIL import Image, ImageDraw
+    from extract_orig_dwg import _load_font
+    scale = 1800 / SHEET_W
+    image = Image.new("RGB", (1800, round(SHEET_H*scale)), "white")
+    pen = ImageDraw.Draw(image)
+    colors = {1: "#bf2929", 3: "#297048", 5: "#2460a0"}
+    fonts = {}
+
+    def point(x, y):
+        return x*scale, (SHEET_H-y)*scale
+
+    class Preview:
+        def add_lwpoly(self, layer, pts, color=None, closed=False, **options):
+            path = [point(*pt) for pt in pts]
+            pen.line(path + path[:int(closed)], fill=colors.get(color, "#333333"), width=2)
+
+        def add_solid_rect(self, layer, x1, y1, x2, y2, **options):
+            pen.rectangle([point(x1, y2), point(x2, y1)], fill="#4c596e")
+
+        def add_circle(self, layer, x, y, radius, **options):
+            pen.ellipse([point(x-radius, y+radius), point(x+radius, y-radius)], outline="#bf2929")
+
+        def place_block(self, name, x, y, sx=1., **options):
+            l, b, r, t = compute_block_plan_box(name, sx, 1., tuck=0., meta=ctx.meta)
+            pen.rectangle([point(x-l, y+t), point(x+r, y-b)], outline="#365275", width=2)
+            self.add_mtext("", x, y, name.removeprefix("SCX_"), height=140)
+
+        def add_mtext(self, layer, x, y, text, height=150, color=7, attach=5, **options):
+            size = max(9, round(height*scale))
+            if size not in fonts:
+                fonts[size] = _load_font(size)
+            pen.multiline_text(point(x, y), str(text).replace("\\P", "\n"), font=fonts[size],
+                               anchor="lm" if attach in (1, 4, 7) else "mm", fill=colors.get(color, "#242424"))
+
+    board = Preview()
+    if code == "P000":
+        ScxDrawingBuilder.draw_cover_sheet(board, 0., 0., ctx.project_name, ctx.designer,
+                                           ctx.reviewer, ctx.cover_date, ctx.phone)
+    elif code == "P001":
+        draw_p001_cabinet(board, 0., ctx)
+    else:
+        draw_p002_standard(board, 0., ctx)
+    pen.text((15, 12), code + " | schematic only | block extents", fill="#334455")
+    return image
+
+
 def render_previews(ctx: ScxProjectContext, r: dict) -> None:
     from PIL import Image, ImageDraw
 
+    selected = {code for code, _ in ctx.sheets}
+    saved_tags = []
+
+    def save(image, code):
+        if code in selected:
+            tag = f"preview_{code}.png"
+            path = ctx.out_qa_dir / tag
+            if path.is_symlink():
+                raise ValueError("B06: refusing linked preview")
+            image.save(path)
+            saved_tags.append(tag)
+
     plan_segs = ctx.load_segments("plan")
-    ceil_segs = ctx.load_segments("ceil") or plan_segs
+    ceil_segs = ctx.load_segments("ceil")
     W, H = 1800, 1500
     all_xs = [ctx.smart_box[0], ctx.power_box[0]] + [p[0] for p in ctx.ac_hatches.values()] + [s[0] for s in plan_segs] + [s[2] for s in plan_segs]
     all_ys = [ctx.smart_box[1], ctx.power_box[1]] + [p[1] for p in ctx.ac_hatches.values()] + [s[1] for s in plan_segs] + [s[3] for s in plan_segs]
+    if ctx.weak_box:
+        all_xs.append(ctx.weak_box[0])
+        all_ys.append(ctx.weak_box[1])
+    for key in ("aps", "poe_cameras", "wireless_cameras"):
+        for node in ctx.network_cfg.get(key, []):
+            all_xs.append(node["pt"][0])
+            all_ys.append(node["pt"][1])
+    points = [p for _, path in all_paths(r) for p in path] + [p for _, p in extra_points(ctx)]
+    points += [(x, y) for a, b, c, d in ceil_segs for x, y in ((a, b), (c, d))]
+    for d in getattr(ctx, "preview_dims", []):
+        points.extend([(d["tx"], d["ty"]), (d["x1"], d["y1"]), (d["x2"], d["y2"])])
+    for x, y in points:
+        all_xs.append(x)
+        all_ys.append(y)
     cx0, cy0 = 0.5 * (min(all_xs) + max(all_xs)), 0.5 * (min(all_ys) + max(all_ys))
     span_x = max(4000.0, max(all_xs) - min(all_xs) + 1600.0)
     span_y = max(4000.0, max(all_ys) - min(all_ys) + 1600.0)
@@ -1081,7 +1343,7 @@ def render_previews(ctx: ScxProjectContext, r: dict) -> None:
     for aux in ctx.raw.get("aux_220v_devices", []):
         if aux.get("show_on_p003", True):
             _draw_box(dr, tuple(map(float, aux["pt"])), ctx.aux_220v_box(aux), (140, 0, 200))
-    im.save(ctx.out_qa_dir / "preview_P003.png")
+    save(im, "P003")
 
     im, dr = _base(plan_segs)
     dr.line([tp(p) for p in r["p4_bvr4"]], fill=(220, 0, 0), width=3)
@@ -1095,7 +1357,7 @@ def render_previews(ctx: ScxProjectContext, r: dict) -> None:
         _draw_box(dr, pt, ctx.box_hatch, (220, 0, 0))
     for aux in ctx.raw.get("aux_220v_devices", []):
         _draw_box(dr, tuple(map(float, aux["pt"])), ctx.aux_220v_box(aux), (175, 0, 210))
-    im.save(ctx.out_qa_dir / "preview_P004.png")
+    save(im, "P004")
 
     im, dr = _base(ceil_segs)
     for _, op, bp in r["p5_pairs"]:
@@ -1107,7 +1369,12 @@ def render_previews(ctx: ScxProjectContext, r: dict) -> None:
     for pt in ctx.ac_hatches.values():
         x, y = tp(pt)
         dr.rectangle([x - 18, y - 18, x + 18, y + 18], outline=(220, 0, 0), width=2)
-    im.save(ctx.out_qa_dir / "preview_P005.png")
+    for grille in ctx.raw.get("grilles", []):
+        x, y = tp(grille["pt"])
+        dr.rectangle((x-10, y-5, x+10, y+5), outline=(210, 90, 0), width=2)
+        for dx in (-4, 0, 4):
+            dr.line((x+dx, y-4, x+dx, y+4), fill=(210, 90, 0))
+    save(im, "P005")
 
     im, dr = _base(ceil_segs)
     for st in ctx.raw.get("leds_ceiling", []):
@@ -1128,10 +1395,14 @@ def render_previews(ctx: ScxProjectContext, r: dict) -> None:
     for pt in ctx.ac_hatches.values():
         x, y = tp(pt)
         dr.rectangle([x - 18, y - 18, x + 18, y + 18], outline=(220, 0, 0), width=2)
-    im.save(ctx.out_qa_dir / "preview_P006.png")
+    for light in ctx.raw.get("chandeliers", []):
+        x, y = tp(_parse_chandelier(light)[0])
+        dr.ellipse((x-11, y-11, x+11, y+11), outline=(175, 30, 150), width=2)
+        dr.line((x-8, y, x+8, y), fill=(175, 30, 150), width=2)
+        dr.line((x, y-8, x, y+8), fill=(175, 30, 150), width=2)
+    save(im, "P006")
 
-    saved_tags = ["preview_P003..P006.png"]
-    if r.get("p7_loops"):
+    if "P007" in selected:
         im, dr = _base(plan_segs)
         for st in ctx.raw.get("leds_wood", []):
             dr.line([tp(tuple(st["p1"])), tp(tuple(st["p2"]))], fill=(230, 0, 0), width=2)
@@ -1141,14 +1412,15 @@ def render_previews(ctx: ScxProjectContext, r: dict) -> None:
             dr.ellipse([dx - 5, dy - 5, dx + 5, dy + 5], fill=(0, 130, 240))
         for pt in ctx.ac_hatches.values():
             _draw_box(dr, pt, ctx.box_hatch, (220, 0, 0))
-        im.save(ctx.out_qa_dir / "preview_P007.png")
-        saved_tags.append("preview_P007.png")
+        save(im, "P007")
 
-    if ctx.net_sheet_no and ctx.weak_box:
+
+    if ctx.net_sheet_no:
         im, dr = _base(plan_segs)
         for _, wp in r.get("p9_cat6", []):
             dr.line([tp(p) for p in wp], fill=(0, 130, 220), width=3)
-        _draw_box(dr, ctx.weak_box, ctx.box_weak, (0, 140, 220))
+        if ctx.weak_box:
+            _draw_box(dr, ctx.weak_box, ctx.box_weak, (0, 140, 220))
         if ctx.network_cfg.get("include_smart_box", True):
             _draw_box(dr, ctx.smart_box, ctx.box_smart, (0, 180, 180))
         for nk in ("aps", "poe_cameras", "wireless_cameras"):
@@ -1157,320 +1429,439 @@ def render_previews(ctx: ScxProjectContext, r: dict) -> None:
                 rr = max(14.0, 480.0 * S)
                 dr.ellipse([cx_ - rr, cy_ - rr, cx_ + rr, cy_ + rr], outline=(230, 0, 0), width=2)
                 dr.ellipse([cx_ - 6, cy_ - 6, cx_ + 6, cy_ + 6], fill=(0, 110, 220) if nk != "wireless_cameras" else (220, 120, 0))
-        im.save(ctx.out_qa_dir / f"preview_{ctx.net_sheet_no}.png")
-        saved_tags.append(f"preview_{ctx.net_sheet_no}.png")
+        save(im, ctx.net_sheet_no)
+    if ctx.sock_sheet_no in selected:
+        im, dr = _base(plan_segs)
+        for item in ctx.raw.get("sockets", []):
+            box = compute_block_plan_box(item.get("block", "SCX_SOCKET_STD"), float(item.get("scale", 22.)),
+                                         ctx.plan_s, rot=item.get("rot", 0.), meta=ctx.meta)
+            _draw_box(dr, item["pt"], box, (220, 60, 40))
+        save(im, ctx.sock_sheet_no)
+    if "P008" in selected:
+        im, dr = _base(ceil_segs)
+        for name, point in extra_points(ctx):
+            if name in ("spots_75", "spots_55", "grilles", "chandelier"):
+                x, y = tp(point)
+                dr.ellipse((x-5, y-5, x+5, y+5), fill="orange")
+        for d in getattr(ctx, "preview_dims", []):
+            p, q, line = (d["x1"], d["y1"]), (d["x2"], d["y2"]), d["line_coord"]
+            a, b = ((p[0], line), (q[0], line)) if d["orient"] == "H" else ((line, p[1]), (line, q[1]))
+            dr.line([tp(p), tp(a), tp(b), tp(q)], fill=(181, 0, 131), width=1)
+            dr.text(tp((d["tx"], d["ty"])), d["val"], fill=(115, 0, 118))
+        dr.text((20, 20), f'P008 | {len(getattr(ctx, "preview_dims", []))} dimensions | inspect QA log', fill="black")
+        save(im, "P008")
+    for code in ("P000", "P001", "P002"):
+        if code in selected:
+            save(schematic_preview(ctx, code), code)
+    listing = ctx.out_qa_dir / "previews.json"
+    if listing.is_file() and not listing.is_symlink():
+        previous = json.loads(listing.read_text())
+        if not isinstance(previous, list) or not all(isinstance(p, str) for p in previous):
+            raise ValueError("F08: invalid previous preview list")
+        obsolete = [ctx.out_qa_dir / tag for tag in sorted(set(previous) - set(saved_tags))
+                    if re.fullmatch(r"preview_P[0-9]{3}\.png", tag)]
+        obsolete = [p for p in obsolete if p.is_file() and not p.is_symlink()]
+        if obsolete:
+            from scx_delivery import publish_set
+            publish_set(ctx.out_qa_dir, [], lambda: None, retire=obsolete)
+    atomic_write(listing, json.dumps(saved_tags).encode())
     print(f"Saved offline route previews -> {ctx.out_qa_dir}/ ({', '.join(saved_tags)})")
 
 
+def _device_captions(ctx, ox, devices, wires, *, network=False):
+    """Place top-centred MTEXT in sheet coordinates, below the device when possible."""
+    scale = ctx.plan_s
+    occupied = []
+    for name, pt, box in devices:
+        x, y = ctx.pt(ox, *pt)
+        left, bottom, right, top = _unpack_box(box)
+        if network and name not in ("SMART_BOX", "WEAK_BOX"):
+            left, bottom, right, top = (max(480., v) for v in (left, bottom, right, top))
+        occupied.append((x-left*scale, y-bottom*scale, x+right*scale, y+top*scale))
+    segments = []
+    for _, path in wires:
+        pts = ctx.pts(ox, path)
+        segments.extend(zip(pts, pts[1:]))
+
+    def place(x, y, label, height, offset, *, corners=False):
+        lines = label.split(r"\P")
+        half = height * max(sum(.49 if c.isascii() else .73 for c in line) for line in lines)
+        depth = height * (1.6 + 2.2*(len(lines)-1))
+        if offset is None:  # centred grey room text, keep close to the supplied point
+            step = min(1.95*height, 450.*scale)
+            candidates = [(x+dx, y+dy+depth/2) for dx, dy in
+                          ((0., 0.), (0., step), (0., -step), (step, 0.), (-step, 0.))]
+        else:
+            below, above = y-offset, y+offset+depth
+            candidates = [(x, below), (x, above)]
+            for sign in (1, -1):
+                candidates.append((x + sign*(half+offset), y+depth/2))
+                candidates.extend((x+sign*half, yy) for yy in (below, above))
+            if corners:
+                candidates.extend((x+sign*(half+offset), yy) for sign in (1, -1) for yy in (below, above))
+
+        def score(pos):
+            cx, top = pos
+            l, b, r, t = cx-half-35., top-depth-35., cx+half+35., top+35.
+            outside = l < ox+SAFE_XMIN or r > ox+SAFE_XMAX or b < SAFE_YMIN or t > SAFE_YMAX
+            hits = sum(l < x2 and r > x1 and t > y1 and b < y2 for x1, y1, x2, y2 in occupied)
+            cuts = sum(_seg_intersects_rect(*p, *q, l, b, r, t) for p, q in segments)
+            return outside, hits, cuts
+
+        best = min(candidates, key=score)
+        if any(score(best)):
+            print("[REVIEW] Check device caption clearance in the plotted PDF.")
+        cx, top = best
+        occupied.append((cx-half, top-depth, cx+half, top))
+        return (cx, top-depth/2) if offset is None else best
+    return place
+
+
+def _draw_hatches(ctx, b, ox, place):
+    # The block already contains a red K. Keep the full ID outside it.
+    offset = max(_unpack_box(ctx.box_hatch)) * ctx.plan_s + 70.
+    for key, point in ctx.ac_hatches.items():
+        x, y = ctx.pt(ox, *point)
+        b.place_block("SCX_AC_HATCH", x, y, sx=0.95, layer="SCX-设备-智能点位")
+        pos = place(x, y, key, 92., offset, corners=True)
+        b.add_mtext("SCX-图例与文字", *pos, key, height=92.0, attach=2, color=7)
+
+
+def _hatch_captions(ctx, ox, page, routes):
+    """Reserve the actual sheet obstacles before placing editable hatch IDs."""
+    devices = [(key, pt, ctx.box_hatch) for key, pt in ctx.ac_hatches.items()]
+    if page == "P004":
+        devices, wires = _p004_geometry(ctx, routes, devices)
+    elif page == "P005":
+        wires = [(name, p) for name, a, b in routes["p5_pairs"] for p in (a, b)]
+        for key, block in (("spots_55", "SCX_SPOT_55"), ("spots_75", "SCX_SPOT_75"), ("grilles", "SCX_MAG_GRILLE")):
+            for item in ctx.raw.get(key, []):
+                point, rot = (item["pt"], float(item.get("rot", 0))) if key == "grilles" else (item, 0.)
+                box = compute_block_plan_box(block, 1., ctx.plan_s, rot=rot, tuck=0, meta=ctx.meta)
+                devices.append((block, point, box))
+    else:
+        if page not in ("P006", "P007"):
+            raise ValueError(f"Unexpected hatch sheet {page}")
+        ceiling = page == "P006"
+        wires = [(k, path) for k, _, path in routes["p6_loops" if ceiling else "p7_loops"]]
+        if ceiling:
+            devices.extend(("LAMP", _parse_chandelier(c)[0], ctx.box_chandelier)
+                           for c in ctx.raw.get("chandeliers", []))
+        for strip in ctx.raw.get("leds_ceiling" if ceiling else "leds_wood", []):
+            a, b = strip["p1"], strip["p2"]
+            if ceiling and strip.get("kind") == "RECT":
+                devices.append(("LED", ((a[0]+b[0])/2, (a[1]+b[1])/2),
+                                (abs(a[0]-b[0])/2, abs(a[1]-b[1])/2)))
+            else:
+                wires.append(("LED", [a, b]))
+    if page in ("P004", "P007"):
+        devices.extend(("ROOM", room["pt"], (145.*len(room["text"])/ctx.plan_s, 160./ctx.plan_s))
+                       for room in ctx.raw.get("room_labels", []))
+    return _device_captions(ctx, ox, devices, wires)
+
+
+def network_legend(ctx: ScxProjectContext, routes: dict) -> tuple[list[dict], str]:
+    """Prepare P009 from actual connections, including a wireless-only page."""
+    rows = []
+    if ctx.weak_box:
+        rows.append({"kind": "block", "block": "SCX_WEAK_BOX", "scale": 1.65, "y": 9800.0,
+                     "label": "弱电机柜（路由器/PoE交换机）"})
+    cat6 = routes.get("p9_cat6", [])
+    if any(name == "CAT6_SMART_BOX" for name, _ in cat6):
+        rows.append({"kind": "block", "block": "SCX_SMART_BOX", "scale": 1.05, "y": 8400.0,
+                     "label": "智能机箱（接入1路CAT6）"})
+    note = "注："
+    if cat6:
+        rows.append({"kind": "wire", "layer": "SCX-布线-DALI通讯线", "color": 150, "ltype": "CAT6_LINE",
+                     "ltscale": 1.60, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 6800.0,
+                     "label": f"CAT6 六类网线（共{len(cat6)}路一对一放射）"})
+        note += "有线设备由弱电机柜一对一放射敷设CAT6六类网线。"
+    parts = []
+    for key, label in (("aps", "AP"), ("poe_cameras", "PoE"), ("wireless_cameras", "无线")):
+        if ctx.network_cfg.get(key):
+            parts.append(f"{label}×{len(ctx.network_cfg[key])}")
+    if parts:
+        rows.append({"kind": "wire", "layer": "SCX-灯带-吊顶与木作", "color": 1, "ltype": "Continuous",
+                     "ltscale": 1.00, "width": 16.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 5400.0,
+                     "label": f"网络/监控高亮圈（{' / '.join(parts)}）"})
+    if ctx.network_cfg.get("wireless_cameras"):
+        note += "室内无线监控仅预留220V电源，不拉网线。"
+    return rows, note
+
+
 def draw_p001_cabinet(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext) -> None:
-    """Real-width DIN-rail cabinet auto-layout with automatic row wrapping across Rows 1/2/3 (NEVER overflows!)."""
+    """Wrap real-width modules across three rows. Check third-row capacity separately."""
     cab = ctx.raw.get("cabinet", {})
-    DIN_SC = 21.083916
-    RAIL_LEFT, RAIL_RIGHT = 8050.0, 17200.0
-    ROW_YS = [12328.4, 8741.4, 5154.4]
-
-    b.place_block("SCX_CABINET_3ROW", ox + 12632.4, 9173.0, sx=DIN_SC, layer="SCX-设备-智能点位")
+    placements = cabinet_layout(ctx.system.inventory, ctx.meta)
+    b.place_block("SCX_CABINET_3ROW", ox + 12632.4, 9173.0, sx=DIN_SCALE, layer="SCX-设备-智能点位")
     b.add_mtext("SCX-图例与文字", ox + 12632.4, 17350.0, cab.get("title", "智能机柜：三排54位DIN导轨箱"), height=250.0, attach=5, color=7, bold=True)
-
-    # Support either unified `modules` list or explicit `row1`/`row2`/`row3` (each still auto-wraps if wide!)
-    explicit_rows = [
-        (0, cab.get("row1", [])),
-        (1, cab.get("row2", [])),
-        (2, cab.get("row3", [])),
-    ]
-    if not any(arr for _, arr in explicit_rows):
-        explicit_rows = [(0, cab.get("modules", [
-            {"block": "SCX_MOD_2P_VIGI", "label": "照明单片漏保"},
-            {"block": "SCX_MOD_MEANWELL_24V", "label": "24V辅助电源\\PHDR-100-24N"},
-            {"block": "SCX_MOD_HDL_KNX_PSU", "label": "KNX电源模块\\PHDL M/P960.1"},
-            {"block": "SCX_MOD_HDL_DALI", "label": "DALI调光模块1\\PHDL M/DALI.1.03C"},
-            {"block": "SCX_MOD_HDL_DALI", "label": "DALI调光模块2\\PHDL M/DALI.1.03C"},
-            {"block": "SCX_MOD_YCZNWL_GW", "label": "KNX融合网关\\PYcznwl AI"},
-        ]))]
-
-    row_cursor = [RAIL_LEFT, RAIL_LEFT, RAIL_LEFT]
-    for start_row, mods in explicit_rows:
-        r_idx = start_row
-        for m in mods:
-            blk = m["block"]
-            w_mm = float(ctx.meta.get(blk, {}).get("width", 72.0))
-            h_mm = float(ctx.meta.get(blk, {}).get("height", 90.0))
-            w_draw = w_mm * DIN_SC
-            # Wrap to next DIN rail row if this module would exceed the cabinet right border!
-            while r_idx < 2 and row_cursor[r_idx] + w_draw > RAIL_RIGHT:
-                r_idx += 1
-            mx = row_cursor[r_idx] + 0.5 * w_draw
-            my = ROW_YS[r_idx]
-            b.place_block(blk, ox + mx, my, sx=DIN_SC, layer="SCX-设备-智能点位")
-            lbl_y = my - 0.5 * h_mm * DIN_SC - 180.0
-            b.add_mtext("SCX-图例与文字", ox + mx, lbl_y, m["label"], height=112.0, attach=2, color=1, bold=True)
-            row_cursor[r_idx] += w_draw + 45.0
-
-    for r_i in range(3):
-        if row_cursor[r_i] == RAIL_LEFT:
-            b.add_mtext("SCX-图例与文字", ox + 12632.4, ROW_YS[r_i], "预留 DIN 导轨扩展位（电源/弱电理线区）", height=190.0, attach=5, color=8)
+    for m, x, y, width, label_y in placements:
+        b.place_block(m.block, ox+x, y, sx=cabinet_scale(m.block, ctx.meta), layer="SCX-设备-智能点位")
+        b.add_mtext("SCX-图例与文字", ox+x, label_y, m.label, height=112.0, width=width, attach=2, color=1, bold=True)
+    for y in RAIL_Y:
+        if not any(p[2] == y for p in placements):
+            b.add_mtext("SCX-图例与文字", ox + 12632.4, y, "DIN 导轨空位", height=190.0, attach=5, color=8)
     if cab.get("note"):
         b.add_mtext("SCX-图例与文字", ox + 12632.4, 1250.0, cab["note"], height=185.0, attach=5, color=7)
 
 
 def draw_p002_standard(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext) -> None:
-    """Dynamic 沈晨笑标准版 v3.1 KNX System Diagram: omits 0-count loads, native 4/6/8-key panels, 0.00mm flush joints."""
-    W_MAIN, W_WIRE = 22.0, 18.0
-    sys_cfg = ctx.raw.get("system_diagram", {})
-    n_k = len(ctx.ac_hatches)
-    k_range = f"K1-K{n_k}" if n_k > 1 else "K1"
-    n_s75 = len(ctx.raw.get("spots_75", []))
-    n_s55 = len(ctx.raw.get("spots_55", []))
-    n_gr = len(ctx.raw.get("grilles", []))
-    n_ch = len(ctx.raw.get("chandeliers", []))
-    n_p4 = sum(1 for p in ctx.raw.get("panels", []) if int(p.get("keys", 8)) <= 4)
-    n_p6 = sum(1 for p in ctx.raw.get("panels", []) if int(p.get("keys", 8)) == 6)
-    n_p8 = sum(1 for p in ctx.raw.get("panels", []) if int(p.get("keys", 8)) >= 8)
-    n_sen = len(ctx.raw.get("sensors", []))
-    n_open = sum(1 for c in ctx.raw.get("curtains", []) if c.get("kind", "open") == "open")
-    n_roll = sum(1 for c in ctx.raw.get("curtains", []) if c.get("kind") == "roller")
-    n_c_drv = int(sys_cfg.get("ceiling_led_drivers", len(ctx.raw.get("leds_ceiling", []))))
-    n_w_drv = int(sys_cfg.get("wood_led_drivers", len(ctx.raw.get("leds_wood", []))))
-    n_dr = int(sys_cfg.get("dr_relay_count", max(1, n_ch)))
+    """Generate the schematic from the same inventory as P001 and loads as P006."""
+    layer = "SCX-图例与文字"
+    raw, system = ctx.raw, ctx.system
+    cfg = raw.get("system_diagram", {})
 
-    # Strong Power Box -> 2P Leakage Breaker -> Main Switch (0.00mm flush!)
-    b.place_block("SCX_POWER_BOX", ox + 2950.0, 16650.0, sx=5.0, layer="SCX-设备-智能点位")
-    b.place_block("SCX_MOD_2P_VIGI", ox + 2750.0, 11350.0, sx=20.4, layer="SCX-设备-智能点位")
-    b.add_mtext("SCX-图例与文字", ox + 1220.0, 11350.0, "照明\\P单片漏保", height=220.0, attach=5, color=7, bold=True)
-    b.place_block("SCX_MOD_BREAKER_MAIN", ox + 5550.0, 13700.0, sx=1.0, layer="SCX-设备-智能点位")
-    b.add_mtext("SCX-图例与文字", ox + 6420.0, 13700.0, "照明总开", height=205.0, attach=4, color=7)
+    def text(x, y, value, h=165, color=7, attach=5, **kwargs):
+        b.add_mtext(layer, ox+x, y, value, height=h, attach=attach, color=color, **kwargs)
 
-    b.add_lwpoly("SCX-图例与文字", [(ox + 2450.0, 15994.0), (ox + 2450.0, 12267.0)], color=5, const_width=24.0)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 3050.0, 15994.0), (ox + 3050.0, 12267.0)], color=1, const_width=24.0)
-    b.add_mtext("SCX-图例与文字", ox + 2280.0, 14350.0, "BVR 1*4 零线", height=185.0, attach=6, color=5)
-    b.add_mtext("SCX-图例与文字", ox + 3200.0, 14350.0, "BVR 1*4 火线", height=185.0, attach=4, color=1)
+    def wire(color, *points, width=18, closed=False):
+        b.add_lwpoly(layer, [(ox+x, y) for x, y in points], color=color, const_width=width, closed=closed)
 
-    b.add_lwpoly("SCX-图例与文字", [(ox + 2450.0, 10433.0), (ox + 2450.0, 9150.0), (ox + 4450.0, 9150.0), (ox + 4450.0, 15600.0), (ox + 5350.0, 15600.0), (ox + 5350.0, 14627.0)], color=5, const_width=W_MAIN)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 3050.0, 10433.0), (ox + 3050.0, 9600.0), (ox + 4850.0, 9600.0), (ox + 4850.0, 15250.0), (ox + 5750.0, 15250.0), (ox + 5750.0, 14627.0)], color=1, const_width=W_MAIN)
+    def frame(left, bottom, right, top):
+        wire(3, (left, bottom), (right, bottom), (right, top), (left, top), closed=True)
 
-    b.add_lwpoly("SCX-图例与文字", [(ox + 5350.0, 15600.0), (ox + 11500.0, 15600.0), (ox + 11500.0, 14100.0), (ox + 13185.0, 14100.0)], color=5, const_width=W_MAIN)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 5750.0, 15250.0), (ox + 11100.0, 15250.0), (ox + 11100.0, 13750.0), (ox + 13185.0, 13750.0)], color=1, const_width=W_MAIN)
-    b.add_mtext("SCX-图例与文字", ox + 8450.0, 15920.0, "BV 1*2.5平方 零线", height=190.0, attach=5, color=5)
-    b.add_mtext("SCX-图例与文字", ox + 8450.0, 14920.0, "BV 1*2.5平方 火线", height=190.0, attach=5, color=1)
+    def block(name, x, y, scale):
+        b.place_block(name, ox+x, y, sx=scale, layer="SCX-设备-智能点位")
 
-    b.place_block("SCX_AC_HATCH", ox + 13550.0, 13920.0, sx=1.85, layer="SCX-设备-智能点位")
-    b.add_mtext("SCX-图例与文字", ox + 13550.0, 12850.0, f"空调检修口({k_range})", height=165.0, attach=2, color=1)
-
-    # Box 1: Dynamic DALI-2 loads (omit any 0-count circles cleanly!)
-    dual_ch_single_dali = bool(sys_cfg.get("dual_ch_single_dali_module", False))
-    n_rgbw_drv = int(sys_cfg.get("rgbw_led_drivers", 0))
-    mods = sys_cfg.get("cabinet_modules_p002", [
-        "KNX电源\\PHDL M/P960.1",
-        "辅助电源24V\\PHDR-100-24N",
-        "DALI模块1\\PHDL M/DALI.1.03C",
-        "DALI模块2\\PHDL M/DALI.1.03C",
-        "KNX融合网关\\PYcznwl AI",
-    ])
-    n_mods = max(1, len(mods))
-    if n_mods == 5:
-        m_xs = [5950.0, 7850.0, 9800.0, 11750.0, 13750.0]
-        m_hw = 780.0
+    slots = system.slots
+    n = len(slots)
+    if n == 5:
+        xs = [5950., 7850., 9800., 11750., 13750.]
     else:
-        slot_w = 9600.0 / n_mods
-        m_xs = [round(5150.0 + (i + 0.5) * slot_w, 1) for i in range(n_mods)]
-        m_hw = min(780.0, round(slot_w * 0.43, 1))
-    # Auto-resolve DALI module tap coordinates from actual module positions so wires land 0.00mm flush!
-    dali_slots = [i for i, ml in enumerate(mods) if "DALI" in ml.upper()]
-    if dual_ch_single_dali and dali_slots:
-        dm_x = m_xs[dali_slots[0]]
-        dali1_x = round(dm_x - min(380.0, m_hw * 0.55), 1)
-        dali2_x = round(dm_x + min(380.0, m_hw * 0.55), 1)
-    elif len(dali_slots) >= 2:
-        dali1_x, dali2_x = m_xs[dali_slots[0]], m_xs[dali_slots[1]]
-    elif len(dali_slots) == 1:
-        dm_x = m_xs[dali_slots[0]]
-        dali1_x, dali2_x = round(dm_x - 320.0, 1), round(dm_x + 320.0, 1)
-    else:
-        dali1_x = 9350.0 if dual_ch_single_dali else 9850.0
-        dali2_x = 10250.0 if dual_ch_single_dali else 11800.0
-    box1_items: list[str] = []
-    if n_s75: box1_items.append(f"75射灯\\P({n_s75}只)")
-    if n_s55: box1_items.append(f"55射灯\\P({n_s55}只)")
-    if n_gr: box1_items.append(f"格栅灯\\P({n_gr}只)")
-    if n_c_drv: box1_items.append(f"吊顶灯带\\P({n_c_drv}驱)")
-    if not box1_items:
-        box1_items = ["DALI调光\\P照明回路"]
-    b1_xs = [16750.0 + i * (5350.0 / max(1, len(box1_items) - 1)) for i in range(len(box1_items))] if len(box1_items) > 1 else [19325.0]
-    b1_last = b1_xs[-1]
+        xs = [round(5150 + (i+.5)*9600/n, 1) for i in range(n)]
+    half = min(780, .43*9600/max(n, 1))
+    tap = min(200, half*.28)
+    ports = system.taps(xs, half)
+    role_x = {role: [x for x, m in zip(xs, slots) if m.role == role]
+              for role in ("knx_psu", "gateway", "aux24", "dali", "actuator")}
+    groups = []
+    for key, label in (("spots_75", "75射灯"), ("spots_55", "55射灯"), ("grilles", "格栅灯")):
+        if raw.get(key):
+            groups.append((label, f"{len(raw[key])}只", True))
+    if system.ceiling:
+        groups.append(("吊顶灯带", f"{system.ceiling}驱", True))
+    if cfg.get("reserve_dali"):
+        groups.append(("预留", "DALI回路", True))
+    secondary = []
+    if system.wood:
+        secondary.append(("木作灯带", f"{system.wood}驱", True))
+    if system.rgbw:
+        secondary.append(("RGBW彩光", f"{system.rgbw}驱/五芯", True))
+    if raw.get("chandeliers"):
+        secondary.append(("普通开闭灯", f"{len(raw['chandeliers'])}盏/{system.control}", False))
 
-    b.add_lwpoly("SCX-图例与文字", [(ox + 15700.0, 12800.0), (ox + 22950.0, 12800.0), (ox + 22950.0, 16250.0), (ox + 15700.0, 16250.0)], closed=True, color=3, const_width=W_WIRE)
-    b1_hdr_parts = [f"射灯{n_s75+n_s55}"]
-    if n_gr:
-        b1_hdr_parts.append(f"格栅{n_gr}")
-    if n_c_drv:
-        b1_hdr_parts.append(f"吊顶灯带{n_c_drv}驱")
-    b.add_mtext("SCX-图例与文字", ox + 15900.0, 15980.0, f"DALI-2 双色温调光（{' / '.join(b1_hdr_parts)}）", height=175.0, attach=1, color=3, bold=True)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 13915.0, 14100.0), (ox + b1_last - 95.0 + 9.0, 14100.0)], color=5, const_width=W_WIRE)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 13915.0, 13750.0), (ox + b1_last + 9.0, 13750.0)], color=1, const_width=W_WIRE)
-    b.add_mtext("SCX-图例与文字", ox + 14820.0, 14420.0, "BV 1*1.5 零", height=160.0, attach=5, color=5)
-    b.add_mtext("SCX-图例与文字", ox + 14820.0, 13450.0, "BV 1*1.5 火", height=160.0, attach=5, color=1)
-    b.add_lwpoly("SCX-图例与文字", [(ox + dali1_x, 6250.0), (ox + dali1_x, 13200.0), (ox + b1_last + 95.0 + 9.0, 13200.0)], color=7, const_width=W_WIRE)
-    b.add_mtext("SCX-图例与文字", ox + dali1_x - 360.0, 11400.0, "DALI总线1\\PRVVP 2*0.75屏蔽线", height=180.0, attach=6, color=170)
+    # Keep a strip clear at the right of Box 2 for the real relay symbol.
+    loads = bool(groups or secondary or system.dr)
+    curtains = []
+    for kind, model, label in (("open", "OPEN", "开合帘"), ("roller", "ROLLER", "卷帘")):
+        count = sum(c.get("kind", "open") == kind for c in raw.get("curtains", []))
+        if count:
+            curtains.append((f"SCX_{model}_CURTAIN_MOTOR" if kind == "open" else "SCX_ROLLER_MOTOR",
+                             f"{label}电机×{count}"))
+    if cfg.get("reserve_curtain_motor"):
+        curtains.append(("SCX_OPEN_CURTAIN_MOTOR", "预留窗帘电机"))
+    devices = []
+    panel_counts = Counter(int(p["keys"]) for p in raw.get("panels", []))
+    for keys, count in sorted(panel_counts.items()):
+        devices.append((panel_block_name(keys), f"{keys}键面板×{count}"))
+    if cfg.get("reserve_panel_keys"):
+        keys = int(cfg["reserve_panel_keys"])
+        devices.append((panel_block_name(keys), f"预留{keys}键面板"))
+    if raw.get("sensors"):
+        devices.append(("SCX_PRESENCE_SENSOR", f"人在传感器×{len(raw['sensors'])}"))
 
-    cy1, r_cir = 14880.0, 340.0
-    y_ch95 = cy1 - math.sqrt(r_cir**2 - 95.0**2)
-    for fx, lbl in zip(b1_xs, box1_items):
-        b.add_circle("SCX-图例与文字", ox + fx, cy1, r_cir, color=1)
-        b.add_mtext("SCX-图例与文字", ox + fx, cy1, lbl, height=130.0, attach=5, color=1)
-        b.add_lwpoly("SCX-图例与文字", [(ox + fx - 95.0, y_ch95), (ox + fx - 95.0, 14100.0)], color=5, const_width=W_WIRE)
-        b.add_lwpoly("SCX-图例与文字", [(ox + fx, cy1 - r_cir), (ox + fx, 13750.0)], color=1, const_width=W_WIRE)
-        b.add_lwpoly("SCX-图例与文字", [(ox + fx + 95.0, y_ch95), (ox + fx + 95.0, 13200.0)], color=7, const_width=W_WIRE)
-
-    # Box 2: Dynamic Woodwork/Low LED + RGBW 5-Core LED + DR Switching Relay OR Panel-Relay Switched Loads
-    b.add_lwpoly("SCX-图例与文字", [(ox + 15700.0, 8850.0), (ox + 22950.0, 8850.0), (ox + 22950.0, 12150.0), (ox + 15700.0, 12150.0)], closed=True, color=3, const_width=W_WIRE)
-    b2_circles: list[tuple[float, str, bool]] = []
-    if n_dr > 0:
-        b2_hdr = f"木作柜体调光灯带（驱动×{n_w_drv}）& 雷特DR开闭模块（×{n_dr}）" if n_w_drv > 0 else f"普通开关吊灯/壁灯 & 雷特DR开闭模块（×{n_dr}）"
-        if n_w_drv > 0:
-            b2_circles.append((17300.0, f"立面/木作灯带\\P({n_w_drv}只驱)", True))
-        b2_circles.append((19550.0 if n_w_drv > 0 else 18250.0, f"普通吊灯\\P({max(1, n_ch)}盏/DR)", True))
-        b2_dali_end, b2_n_end, b2_l_end = 21869.0, 21669.0, 21759.0
-    else:
-        b2_specs: list[tuple[str, bool]] = []
-        hdr_parts: list[str] = []
-        if n_w_drv > 0:
-            b2_specs.append((f"木作/低位灯带\\P({n_w_drv}只驱)", True))
-            hdr_parts.append(f"木作/低位灯带（驱动×{n_w_drv}）")
-        if n_rgbw_drv > 0:
-            b2_specs.append((f"RGBW彩光灯带\\P({n_rgbw_drv}驱/五芯)", True))
-            hdr_parts.append(f"电竞室RGBW彩光（{n_rgbw_drv}驱/五芯线）")
-        if n_ch > 0:
-            b2_specs.append((f"普通开闭灯\\P({n_ch}盏/面板控)", False))
-            hdr_parts.append(f"面板继电器开闭灯（×{n_ch}）")
-        if not b2_specs:
-            b2_specs.append(("备用DALI回路", True))
-            hdr_parts.append("DALI-2 扩展调光回路")
-        b2_hdr = " & ".join(hdr_parts)
-        if len(b2_specs) == 1:
-            b2_xs = [19325.0]
-        elif len(b2_specs) == 2:
-            b2_xs = [17650.0, 21000.0]
+    # Draw the supply only where it feeds an actual slot or load. A missing
+    # main switch or breaker is not an invitation to insert a sample module.
+    roles = {m.role for m in system.inventory}
+    powered = [x for x, item in zip(xs, slots) if item.role != "other"]
+    if powered or loads or curtains or roles & {"breaker", "main"}:
+        block("SCX_POWER_BOX", 2950, 16650, 5.)
+        breaker, main = "breaker" in roles, "main" in roles
+        if breaker:
+            block("SCX_MOD_2P_VIGI", 2750, 11350, 20.4)
+            text(1220, 11350, "照明\\P单片漏保", 220, bold=True)
+        if main:
+            block("SCX_MOD_BREAKER_MAIN", 5550, 13700, 1.)
+            text(6420, 13700, "照明总开", 205, attach=4)
+        for color, label, sx, sy, elbow, bus_y, mx, route_x, hy in (
+            (5, "零", 2450, 9150, 4450, 15600, 5350, 11500, 14100),
+            (1, "火", 3050, 9600, 4850, 15250, 5750, 11100, 13750),
+        ):
+            if breaker:
+                wire(color, (sx, 15993), (sx, 12268.2), width=24)
+            text(sx+(-170 if color == 5 else 150), 14350, f"BVR 1*4 {label}线", 185, color, 6 if color == 5 else 4)
+            route = [(sx, 10431.8 if breaker else 15993), (sx, sy)]
+            if main or powered or loads:
+                route += [(elbow, sy), (elbow, bus_y), (mx, bus_y)]
+                if main:
+                    route.append((mx, 14628.49))
+            wire(color, *route, width=22)
+            if loads:
+                wire(color, (mx, bus_y), (route_x, bus_y), (route_x, hy), (13187.4, hy), width=22)
+                text(8450, bus_y + (320 if color == 5 else -330), f"BV 1*2.5平方 {label}线", 190, color)
+            if powered:
+                y, delta = (7200, -tap) if color == 5 else (6950, tap)
+                # Module taps follow the actual order, including slots left of the feeder.
+                taps = [x+delta for x in powered]
+                wire(color, (mx, 12771.51 if main else bus_y), (mx, y))
+                if max(taps) > mx:
+                    wire(color, (mx, y), (max(taps), y))
+                if min(taps) < mx:
+                    wire(color, (mx, y), (min(taps), y))
+                for x in taps:
+                    wire(color, (x, y), (x, 6250))
+    if loads:
+        if ctx.ac_hatches:
+            block("SCX_AC_HATCH", 13550, 13920, 1.85)
+            text(13550, 12850, "空调检修口(" + "/".join(ctx.ac_hatches) + ")", 165, 1, 2)
         else:
-            b2_xs = [17100.0, 19325.0, 21550.0]
-        for bx_c, (lbl_c, use_d) in zip(b2_xs, b2_specs):
-            b2_circles.append((bx_c, lbl_c, use_d))
-        last_dali_x = max((fx for fx, _, use_d in b2_circles if use_d), default=b2_circles[-1][0])
-        last_all_x = b2_circles[-1][0]
-        b2_dali_end = last_dali_x + 99.0
-        b2_n_end = last_all_x - 81.0
-        b2_l_end = last_all_x + 9.0
-    b.add_mtext("SCX-图例与文字", ox + 15900.0, 11880.0, b2_hdr, height=175.0, attach=1, color=3, bold=True)
-    cy2 = 10950.0
-    y_ch90 = cy2 - math.sqrt(r_cir**2 - 90.0**2)
-    b.add_lwpoly("SCX-图例与文字", [(ox + dali2_x, 6250.0), (ox + dali2_x, 9350.0), (ox + b2_dali_end, 9350.0)], color=7, const_width=W_WIRE)
-    b.add_mtext("SCX-图例与文字", ox + dali2_x + 250.0, 8950.0, "DALI总线2\\PRVVP 2*0.75屏蔽线", height=175.0, attach=1, color=170)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 11500.0, 14100.0), (ox + 11500.0, 10150.0), (ox + b2_n_end, 10150.0)], color=5, const_width=W_WIRE)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 11100.0, 13750.0), (ox + 11100.0, 9850.0), (ox + b2_l_end, 9850.0)], color=1, const_width=W_WIRE)
-    for fx, lbl, use_dali in b2_circles:
-        b.add_circle("SCX-图例与文字", ox + fx, cy2, r_cir, color=1)
-        b.add_mtext("SCX-图例与文字", ox + fx, cy2, lbl, height=122.0, attach=5, color=1)
-        b.add_lwpoly("SCX-图例与文字", [(ox + fx - 90.0, y_ch90), (ox + fx - 90.0, 10150.0)], color=5, const_width=W_WIRE)
-        b.add_lwpoly("SCX-图例与文字", [(ox + fx, cy2 - r_cir), (ox + fx, 9850.0)], color=1, const_width=W_WIRE)
-        if use_dali:
-            b.add_lwpoly("SCX-图例与文字", [(ox + fx + 90.0, y_ch90), (ox + fx + 90.0, 9350.0)], color=7, const_width=W_WIRE)
-    if n_dr > 0:
-        b.place_block("SCX_MOD_DR_RELAY", ox + 21750.0, 10850.0, sx=16.0, layer="SCX-设备-智能点位")
-        b.add_lwpoly("SCX-图例与文字", [(ox + 21660.0, 10410.0), (ox + 21660.0, 10150.0)], color=5, const_width=W_WIRE)
-        b.add_lwpoly("SCX-图例与文字", [(ox + 21750.0, 10410.0), (ox + 21750.0, 9850.0)], color=1, const_width=W_WIRE)
-        b.add_lwpoly("SCX-图例与文字", [(ox + 21860.0, 10410.0), (ox + 21860.0, 9350.0)], color=7, const_width=W_WIRE)
+            text(13550, 13920, "检修口待核", 125, 1)
 
-    # Bottom-left Green Box: Smart Cabinet Modules (dynamic N-slot auto-layout!)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 4950.0, 4650.0), (ox + 14950.0, 4650.0), (ox + 14950.0, 6750.0), (ox + 4950.0, 6750.0)], closed=True, color=3, const_width=W_WIRE)
-    lbl_h_m = 130.0 if n_mods <= 5 else 112.0
-    for mx, mlbl in zip(m_xs, mods):
-        b.add_lwpoly("SCX-图例与文字", [(ox + mx - m_hw, 4920.0), (ox + mx + m_hw, 4920.0), (ox + mx + m_hw, 6250.0), (ox + mx - m_hw, 6250.0)], closed=True, color=3, const_width=14.0)
-        b.add_mtext("SCX-图例与文字", ox + mx, 5600.0, mlbl, height=lbl_h_m, attach=5, color=7, bold=True)
+    def draw_loads(items, second=False):
+        relay = second and system.dr > 0
+        if not items and not relay:
+            return
+        bottom, top, cy, y_n, y_l, y_d = ((8850, 12150, 10950, 10150, 9850, 9350)
+                                        if second else (12800, 16250, 14880, 14100, 13750, 13200))
+        frame(15700, bottom, 22950, top)
+        title = [f"{label} {amount}" for label, amount, _ in items]
+        if relay:
+            title.append(f"雷特DR×{system.dr}")
+        if second and system.rooms:
+            title.append(" / ".join(system.rooms))
+        header = "  ".join(title)
+        text(15900, top-240, header, min(165, 6800/max(1, len(header))), 3, 1, bold=True, width=6800)
+        count = len(items)
+        right = 20400 if relay else 22050
+        centers = ([16700 + i*(right-16700)/(count-1) for i in range(count)]
+                   if count > 1 else ([18500 if relay else 19325] if count else []))
+        module_x = 21750
+        x_n = module_x-90 if relay else centers[-1]-90
+        x_l = module_x if relay else centers[-1]
+        targets = [x+90 for x, (_, _, needs) in zip(centers, items) if needs]
+        if relay:
+            targets.append(module_x+110)
+        port = ports[int(second)]
+        if second and port is None and ports[0] is not None:
+            # A single channel fans out from one bus. Never invent a second port.
+            port = ports[0]
+        if targets and port is not None:
+            if second and groups and port == ports[0]:
+                wire(7, (port, y_d), (max(targets), y_d))
+            else:
+                wire(7, (port, 6250), (port, y_d), (max(targets), y_d))
+            channel = 2 if second and ports[1] is not None else 1
+            text(port + (250 if second else -200), y_d-340,
+                 f"DALI总线{channel}\\PRVVP 2*0.75屏蔽线", 165, 170, 1 if second else 3)
+        elif targets:
+            text(16000, y_d, "DALI 模块待核，未接总线", 160, 1, 4)
+        if second:
+            # Both secondary rails start downstream of the access hatch.
+            for color, x, y, end_x, rail in ((5, 15450, 14100, x_n, y_n), (1, 15200, 13750, x_l, y_l)):
+                if not groups:
+                    wire(color, (13912.6, y), (x, y))
+                wire(color, (x, y), (x, rail), (end_x, rail))
+        else:
+            wire(5, (13912.6, y_n), (x_n, y_n))
+            wire(1, (13912.6, y_l), (x_l, y_l))
+        radius = 385
+        end = cy - math.sqrt(radius**2-90**2)
+        for x, (label, amount, needs) in zip(centers, items):
+            b.add_circle(layer, ox+x, cy, radius, color=1)
+            text(x, cy, f"{label}\\P({amount})", min(125, 850/(len(amount)+2)), 1)
+            wire(5, (x-90, end), (x-90, y_n))
+            if relay and not needs:
+                wire(1, (x+radius, cy), (module_x-360, cy))
+            else:
+                wire(1, (x, cy-radius), (x, y_l))
+            if needs and port is not None:
+                wire(7, (x+90, end), (x+90, y_d))
+        if relay:
+            block("SCX_MOD_DR_RELAY", module_x, 10850, 16.)
+            wire(5, (21660, 10410), (21660, y_n))
+            wire(1, (21750, 10410), (21750, y_l))
+            if port is not None:
+                wire(7, (21860, 10410), (21860, y_d))
 
-    tap_dx = min(200.0, round(m_hw * 0.28, 1))
-    b.add_lwpoly("SCX-图例与文字", [(ox + 5350.0, 12773.0), (ox + 5350.0, 7200.0), (ox + m_xs[-1] - tap_dx + 9.0, 7200.0)], color=5, const_width=W_WIRE)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 5750.0, 12773.0), (ox + 5750.0, 6950.0), (ox + m_xs[-1] + tap_dx + 9.0, 6950.0)], color=1, const_width=W_WIRE)
-    for mx in m_xs:
-        b.add_lwpoly("SCX-图例与文字", [(ox + mx - tap_dx, 7200.0), (ox + mx - tap_dx, 6250.0)], color=5, const_width=W_WIRE)
-        b.add_lwpoly("SCX-图例与文字", [(ox + mx + tap_dx, 6950.0), (ox + mx + tap_dx, 6250.0)], color=1, const_width=W_WIRE)
+    draw_loads(groups)
+    draw_loads(secondary, True)
 
-    for mx in m_xs[2:]:
-        b.add_lwpoly("SCX-图例与文字", [(ox + mx - 70.0, 4920.0), (ox + mx - 70.0, 4150.0)], color=1, const_width=W_WIRE)
-        b.add_lwpoly("SCX-图例与文字", [(ox + mx + 70.0, 4920.0), (ox + mx + 70.0, 3950.0)], color=7, const_width=W_WIRE)
-    aux24_x = m_xs[1] if len(m_xs) >= 2 else m_xs[0]
-    gw_slots = [i for i, ml in enumerate(mods) if any(k in ml.upper() for k in ("YCZNWL", "THINKA", "HOMEKIT", "融合", "网关", "K19", "空调"))]
-    aux24_end = m_xs[gw_slots[-1]] - 220.0 if gw_slots else (m_xs[-1] - 220.0)
-    b.add_lwpoly("SCX-图例与文字", [(ox + aux24_x, 4920.0), (ox + aux24_x, 3550.0), (ox + aux24_end, 3550.0), (ox + aux24_end, 4920.0)], color=2, const_width=16.0)
-    for gwi in gw_slots[:-1]:
-        gx = m_xs[gwi] - 220.0
-        if gx > aux24_x + 100.0:
-            b.add_lwpoly("SCX-图例与文字", [(ox + gx, 3550.0), (ox + gx, 4920.0)], color=2, const_width=16.0)
-    b.add_mtext("SCX-图例与文字", ox + 9800.0, 3300.0, "24V辅助供电 + EIB四芯屏蔽总线", height=175.0, attach=2, color=100)
+    if slots:
+        frame(4950, 4650, 14950, 6750)
+        for x, item in zip(xs, slots):
+            frame(x-half, 4920, x+half, 6250)
+            text(x, 5600, item.label, min(130, half/4), bold=True, width=half*1.85)
+    aux = role_x["aux24"]
+    gateways = role_x["gateway"]
+    if len(aux) == 1 and gateways:
+        feeds = [aux[0], *(x-min(220, half*.5) for x in gateways)]
+        wire(2, (min(feeds), 3550), (max(feeds), 3550), width=16)
+        for x in feeds:
+            wire(2, (x, 4920), (x, 3550), width=16)
+        text(9800, 3300, "24V辅助供电", 175, 100, 2)
 
-    # Merged Lower-Right Green Box: Dynamic 4/6/8-Key Panels, Sensors & 4-Wire Curtain Motors (omits any 0-count items #11!)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 15700.0, 920.0), (ox + 22950.0, 920.0), (ox + 22950.0, 8250.0), (ox + 15700.0, 8250.0)], closed=True, color=3, const_width=W_WIRE)
-    b.add_mtext("SCX-图例与文字", ox + 15900.0, 7950.0, "KNX 智能面板 / 人体存在传感器 / 智能窗帘电机", height=180.0, attach=1, color=3, bold=True)
+    def spread(count):
+        return [19325] if count == 1 else [16600+i*5400/(count-1) for i in range(count)]
 
-    knx_top_items: list[tuple[str, float, str, float]] = []
-    panel_counts: dict[int, int] = {}
-    for p in ctx.raw.get("panels", []):
-        kk = int(p.get("keys", 8))
-        norm_k = 1 if kk <= 1 else (2 if kk == 2 else (3 if kk == 3 else (4 if kk <= 4 else (6 if kk <= 6 else 8))))
-        panel_counts[norm_k] = panel_counts.get(norm_k, 0) + 1
-    p_sc = 4.4 if (len(panel_counts) + (1 if n_sen else 0)) <= 3 else 3.8
-    p_ybot = 6150.0 - 60.0 * p_sc
-    for kk in (1, 2, 3, 4, 6, 8):
-        if panel_counts.get(kk, 0) > 0:
-            knx_top_items.append((panel_block_name(kk), p_sc, f"{kk}键面板×{panel_counts[kk]}", p_ybot))
-    if n_sen > 0:
-        knx_top_items.append(("SCX_PRESENCE_SENSOR", 2.2, f"人在传感器×{n_sen}", 5829.0))
-    if not knx_top_items:
-        knx_top_items.append(("SCX_KNX_PANEL_8", 4.4, "KNX智能面板", 5886.0))
+    dxs, cxs = spread(len(devices)), spread(len(curtains))
+    psus = role_x["knx_psu"]
+    eib = len(psus) == 1
+    if eib:
+        for color, y, shift in ((1, 4150, -70), (7, 3950, 70)):
+            taps = [x + shift for x in psus + role_x["dali"] + gateways + role_x["actuator"]]
+            targets = [x + shift for x in dxs] + [x + (110 if color == 1 else -110) for x in cxs]
+            if len(taps) + len(targets) > 1:
+                wire(color, (min(taps), y), (max(taps+targets), y))
+                for x in taps:
+                    wire(color, (x, 4920), (x, y))
+    if not (devices or curtains):
+        return
+    frame(15700, 920, 22950, 8250)
+    title = " / ".join(s for s, enabled in (("KNX 智能面板", panel_counts or cfg.get("reserve_panel_keys")),
+                       ("人体存在传感器", raw.get("sensors")), ("智能窗帘电机", curtains)) if enabled)
+    text(15900, 7950, title + ("" if eib else "（KNX 电源待核）"), 180, 3, 1, bold=True)
+    for (name, label), x in zip(devices, dxs):
+        sensor = name == "SCX_PRESENCE_SENSOR"
+        scale = 2.2 if sensor else (4.4 if len(devices) <= 3 else 3.8)
+        block(name, x, 6150, scale)
+        text(x, 7050, label, min(160, 670/max(1, len(devices))), attach=2)
+        if eib:
+            base = 6150 - (321 if sensor else 60*scale)
+            wire(1, (x-70, base), (x-70, 4150))
+            wire(7, (x+70, base), (x+70, 3950))
+    if curtains:
+        text(19325, 1220, "KNX 智能窗帘电机（EIB总线直控 + 预留220V电源）", 175, 3, bold=True)
+        for color, sx, sy, dy, delta in ((5, 2450, 9150, 1850, -110), (1, 3050, 9600, 2050, 110)):
+            wire(color, (sx, sy), (sx, dy), (cxs[-1]+delta, dy))
+        for (name, label), x in zip(curtains, cxs):
+            block(name, x, 2900, 2.4)
+            text(x, 1680, label, 160, attach=2)
+            if eib:
+                wire(7, (x-110, 3950), (x-110, 2957))
+                wire(1, (x+110, 4150), (x+110, 2957))
+            wire(5, (x-110, 1850), (x-110, 2843))
+            wire(1, (x+110, 2050), (x+110, 2843))
 
-    if len(knx_top_items) == 1:
-        top_xs = [19325.0]
-    elif len(knx_top_items) == 2:
-        top_xs = [17600.0, 21050.0]
-    elif len(knx_top_items) == 3:
-        top_xs = [16850.0, 19150.0, 21450.0]
-    else:
-        n_ti = len(knx_top_items)
-        span_x = 5400.0
-        top_xs = [16600.0 + i * (span_x / (n_ti - 1)) for i in range(n_ti)]
 
-    cur_items: list[tuple[str, str]] = []
-    if n_open > 0:
-        cur_items.append(("SCX_OPEN_CURTAIN_MOTOR", f"开合帘电机×{n_open}"))
-    if n_roll > 0:
-        cur_items.append(("SCX_ROLLER_MOTOR", f"卷帘电机×{n_roll}"))
-    if not cur_items:
-        cur_items = [("SCX_OPEN_CURTAIN_MOTOR", "预留窗帘电机")]
-    cur_xs = [19325.0] if len(cur_items) == 1 else [17250.0, 21150.0]
-
-    eib_red_end = max(top_xs[-1] - 70.0, cur_xs[-1] + 110.0) + 9.0
-    eib_blk_end = max(top_xs[-1] + 70.0, cur_xs[-1] - 110.0) + 9.0
-    b.add_lwpoly("SCX-图例与文字", [(ox + m_xs[0] - 80.0, 4920.0), (ox + m_xs[0] - 80.0, 4150.0), (ox + eib_red_end, 4150.0)], color=1, const_width=W_WIRE)
-    b.add_lwpoly("SCX-图例与文字", [(ox + m_xs[0] + 80.0, 4920.0), (ox + m_xs[0] + 80.0, 3950.0), (ox + eib_blk_end, 3950.0)], color=7, const_width=W_WIRE)
-
-    for (blk, sc, lbl, y_bot), dx in zip(knx_top_items, top_xs):
-        b.place_block(blk, ox + dx, 6150.0, sx=sc, layer="SCX-设备-智能点位")
-        b.add_mtext("SCX-图例与文字", ox + dx, 7050.0, lbl, height=160.0, attach=2, color=7)
-        b.add_lwpoly("SCX-图例与文字", [(ox + dx - 70.0, y_bot), (ox + dx - 70.0, 4150.0)], color=1, const_width=W_WIRE)
-        b.add_lwpoly("SCX-图例与文字", [(ox + dx + 70.0, y_bot), (ox + dx + 70.0, 3950.0)], color=7, const_width=W_WIRE)
-
-    mot_y = 2900.0
-    for (cblk, clbl), mcx in zip(cur_items, cur_xs):
-        b.place_block(cblk, ox + mcx, mot_y, sx=2.4, rot=0.0, layer="SCX-设备-智能点位")
-        b.add_mtext("SCX-图例与文字", ox + mcx, 1680.0, clbl, height=160.0, attach=2, color=7)
-    b.add_mtext("SCX-图例与文字", ox + 19325.0, 1220.0, "KNX 智能窗帘电机（EIB总线直控 + 预留220V电源）", height=175.0, attach=5, color=3, bold=True)
-
-    last_cur_x = cur_xs[-1]
-    b.add_lwpoly("SCX-图例与文字", [(ox + 2450.0, 9150.0), (ox + 2450.0, 1850.0), (ox + last_cur_x - 101.0, 1850.0)], color=5, const_width=W_WIRE)
-    b.add_lwpoly("SCX-图例与文字", [(ox + 3050.0, 9600.0), (ox + 3050.0, 2050.0), (ox + last_cur_x + 119.0, 2050.0)], color=1, const_width=W_WIRE)
-    for mcx in cur_xs:
-        b.add_lwpoly("SCX-图例与文字", [(ox + mcx - 110.0, 3950.0), (ox + mcx - 110.0, mot_y + 57.0)], color=7, const_width=W_WIRE)
-        b.add_lwpoly("SCX-图例与文字", [(ox + mcx + 110.0, 4150.0), (ox + mcx + 110.0, mot_y + 57.0)], color=1, const_width=W_WIRE)
-        b.add_lwpoly("SCX-图例与文字", [(ox + mcx - 110.0, 1850.0), (ox + mcx - 110.0, mot_y - 57.0)], color=5, const_width=W_WIRE)
-        b.add_lwpoly("SCX-图例与文字", [(ox + mcx + 110.0, 2050.0), (ox + mcx + 110.0, mot_y - 57.0)], color=1, const_width=W_WIRE)
+def p006_legend(ctx, p6_meta, k_range):
+    """Only advertise installed wire types, using the same load counts as P002."""
+    has_rgbw5 = any(int(m["cores"]) == 5 for m in p6_meta.values())
+    leg6 = [{"kind": "block", "block": "SCX_AC_HATCH", "scale": 1.65, "y": 7050.0 if has_rgbw5 else 5850.0, "label": f"空调检修口（{k_range} 驱动位）"}]
+    if ctx.raw.get("chandeliers"):
+        ch_tag = ctx.system.control
+        leg6.append({"kind": "block", "block": "SCX_CHANDELIER", "scale": 1.05, "y": 5700.0 if has_rgbw5 else 4450.0, "label": f"普通开闭灯（{len(ctx.raw['chandeliers'])}盏，{ch_tag}）"})
+    if ctx.raw.get("leds_ceiling"):
+        leg6.append({"kind": "wire", "layer": "SCX-灯带-吊顶与木作", "color": 1, "ltype": "LED_LINE", "ltscale": 1.60, "width": 0.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 4350.0 if has_rgbw5 else 3100.0, "label": "高位/中位/低位灯带 LED"})
+    blue_labels = []
+    if ctx.raw.get("chandeliers"):
+        blue_labels.append("吊灯回路线")
+    if any(int(m.get("cores", 3)) == 3 for m in ctx.raw.get("leds_ceiling", [])):
+        blue_labels.append("双色温灯带三芯线 RVV 3*0.75")
+    if blue_labels:
+        leg6.append({"kind": "wire", "layer": "SCX-布线-灯带回路线", "color": 140, "ltype": "Continuous", "ltscale": 0.30, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 3150.0 if has_rgbw5 else 1900.0, "label": " / ".join(blue_labels)})
+    if has_rgbw5:
+        leg6.append({"kind": "wire", "layer": "SCX-布线-灯带回路线", "color": 200, "ltype": "Continuous", "ltscale": 0.30, "width": 24.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 1950.0, "label": f"RGBW彩光五芯线 RVV 5*1.0（{ctx.system.rgbw}驱）"})
+    return leg6, has_rgbw5
 
 
 def _detect_shared_double_line_partitions(
@@ -1564,6 +1955,8 @@ def compute_p008_complete_dims(
     plan_s: float = 1.0,
     plan_segs: list[tuple[float, float, float, float]] | None = None,
     ceil_segs: list[tuple[float, float, float, float]] | None = None,
+    wall_source: str = "wall_segments",
+    fixture_extents: list[tuple[float, float, float, float]] | None = None,
 ) -> tuple[list[dict], dict]:
     """Compute human-calibrated v3.3.4 P008 closed wall-to-wall X & Y lighting dimensions for native AutoCAD DIMENSIONs.
 
@@ -1573,19 +1966,25 @@ def compute_p008_complete_dims(
       - Doorway bridging (including short >=120mm jambs) so lamps never chain across room doorways
       - Automatic narrow-segment (<450mm) alternate-side text stagger (zero '350350' crowding!)
     """
+    inv_scale = dimension_factor(plan_s)
     n_fix = len(fixtures)
     if n_fix == 0:
-        return [], {"total_fixtures": 0, "total_dims": 0, "miss_x": [], "miss_y": [], "text_overlaps": 0}
+        return [], {"total_fixtures": 0, "total_dims": 0, "text_overlaps": 0, "line_text_hits": 0,
+                    **dimension_evidence([], [], [], [], [], [], [], [], [], wall_source)}
 
-    all_walls = list(wall_segs)
-    if plan_segs and ceil_segs:
-        all_walls.extend(_detect_shared_double_line_partitions(plan_segs, ceil_segs))
+    partitions = _detect_shared_double_line_partitions(plan_segs or [], ceil_segs or [])
+    # Unconfirmed extensions remain barriers, never measurement targets.
+    runs, _ = confirmed_partitions(partitions, plan_segs or []) if wall_segs and partitions else ((), ())
+    all_walls = [*wall_segs, *sorted(runs)]
+    barriers = [*wall_segs, *partitions]
 
     v_walls = [s for s in all_walls if abs(s[0] - s[2]) < 8.0 and abs(s[3] - s[1]) >= 240.0]
     h_walls = [s for s in all_walls if abs(s[1] - s[3]) < 8.0 and abs(s[2] - s[0]) >= 240.0]
-    v_jambs = [s for s in all_walls if abs(s[0] - s[2]) < 8.0 and abs(s[3] - s[1]) >= 120.0]
-    h_jambs = [s for s in all_walls if abs(s[1] - s[3]) < 8.0 and abs(s[2] - s[0]) >= 120.0]
+    v_jambs = [s for s in barriers if abs(s[0] - s[2]) < 8.0 and abs(s[3] - s[1]) >= 120.0]
+    h_jambs = [s for s in barriers if abs(s[1] - s[3]) < 8.0 and abs(s[2] - s[0]) >= 120.0]
     cove_v, cove_h = _extract_cove_only_borders(plan_segs or [], ceil_segs or [])
+
+    rings = list(_closed_trays(cove_h, cove_v, plan_segs or [], ceil_segs or []))
 
     def _bridge_v(ws: list[tuple[float, float, float, float]], max_door: float = 1150.0):
         out = list(ws)
@@ -1643,17 +2042,29 @@ def compute_p008_complete_dims(
             return False, None, None
         c_l = [wx for wx, wy1, _, wy2 in cove_v if wy1 <= fy <= wy2 and 250.0 <= (fx - wx) <= 4200.0 and not crosses_v_wall(wx, fx, fy, include_doors=True)]
         c_r = [wx for wx, wy1, _, wy2 in cove_v if wy1 <= fy <= wy2 and 250.0 <= (wx - fx) <= 4200.0 and not crosses_v_wall(wx, fx, fy, include_doors=True)]
-        c_t = [wy for wx1, wy, wx2, _ in cove_h if wx1 <= fx <= wx2 and 350.0 <= (wy - fy) <= 2600.0 and not crosses_h_wall(wy, fy, fx, include_doors=True)]
-        c_b = [wy for wx1, wy, wx2, _ in cove_h if wx1 <= fx <= wx2 and 350.0 <= (fy - wy) <= 2600.0 and not crosses_h_wall(wy, fy, fx, include_doors=True)]
+        c_t = [wy for wx1, wy, wx2, _ in cove_h if wx1 <= fx <= wx2 and COVE_MIN_Y <= (wy - fy) <= 2600.0 and not crosses_h_wall(wy, fy, fx, include_doors=True)]
+        c_b = [wy for wx1, wy, wx2, _ in cove_h if wx1 <= fx <= wx2 and COVE_MIN_Y <= (fy - wy) <= 2600.0 and not crosses_h_wall(wy, fy, fx, include_doors=True)]
+        # At a chamfer the horizontal ray can hit a diagonal instead of the
+        # vertical side. Only borrow a horizontal datum of the containing face.
+        if not (c_l and c_r):
+            for ring in rings:
+                if not _contains(ring, (fx, fy)) or not any(
+                        abs(a-c) > 1.0 and abs(b-d) > 1.0 and min(b, d) <= fy <= max(b, d)
+                        for (a, b), (c, d) in ring):
+                    continue
+                top = min((h for h in c_t if _on_tray(ring, (fx, h))), default=None)
+                bottom = max((h for h in c_b if _on_tray(ring, (fx, h))), default=None)
+                if top is not None or bottom is not None:
+                    return True, top, bottom
         if c_l and c_r and c_t and c_b:
             near_t, near_b = min(c_t), max(c_b)
-            t_outer = max(y for y in c_t if y <= near_t + 180.0)
-            b_outer = min(y for y in c_b if y >= near_b - 180.0)
+            t_outer = max(y for y in c_t if y <= near_t + COVE_TIER_MM)
+            b_outer = min(y for y in c_b if y >= near_b - COVE_TIER_MM)
             return True, t_outer, b_outer
         return False, None, None
 
     def nearest_v_wall(fx: float, fy: float, side: str, max_d_cap: float = 6800.0) -> tuple[float, float, float, int] | None:
-        for tier, (span_tol, max_d) in enumerate(((110.0, max_d_cap), (650.0, min(3600.0, max_d_cap)), (1400.0, max_d_cap)), start=1):
+        for tier, (span_tol, max_d) in enumerate(((110.0, max_d_cap), (WALL_RETURN_MM, min(3600.0, max_d_cap)), (1400.0, max_d_cap)), start=1):
             cands = []
             for wx, wy1, _, wy2 in v_walls:
                 ylo, yhi = min(wy1, wy2), max(wy1, wy2)
@@ -1667,7 +2078,7 @@ def compute_p008_complete_dims(
         return None
 
     def nearest_h_wall(fx: float, fy: float, side: str, max_d_cap: float = 6800.0) -> tuple[float, float, float, int] | None:
-        for tier, (span_tol, max_d) in enumerate(((110.0, max_d_cap), (650.0, min(3600.0, max_d_cap)), (1400.0, max_d_cap)), start=1):
+        for tier, (span_tol, max_d) in enumerate(((110.0, max_d_cap), (WALL_RETURN_MM, min(3600.0, max_d_cap)), (1400.0, max_d_cap)), start=1):
             cands = []
             for wx1, wy, wx2, _ in h_walls:
                 xlo, xhi = min(wx1, wx2), max(wx1, wx2)
@@ -1686,7 +2097,7 @@ def compute_p008_complete_dims(
     indexed = list(enumerate(fixtures))
     rows: list[list[tuple[int, tuple[float, float]]]] = []
     for item in sorted(indexed, key=lambda t: (t[1][1], t[1][0])):
-        if not rows or abs(item[1][1] - rows[-1][0][1][1]) > 34.0:
+        if not rows or abs(item[1][1] - rows[-1][0][1][1]) > VISUAL_MM:
             rows.append([item])
         else:
             rows[-1].append(item)
@@ -1705,7 +2116,7 @@ def compute_p008_complete_dims(
 
     cols: list[list[tuple[int, tuple[float, float]]]] = []
     for item in sorted(indexed, key=lambda t: (t[1][0], t[1][1])):
-        if not cols or abs(item[1][0] - cols[-1][0][1][0]) > 34.0:
+        if not cols or abs(item[1][0] - cols[-1][0][1][0]) > VISUAL_MM:
             cols.append([item])
         else:
             cols[-1].append(item)
@@ -1722,12 +2133,27 @@ def compute_p008_complete_dims(
                 v_chains.append(cur); cur = [nxt]
         v_chains.append(cur)
 
-    fix_to_hc = {idx_f: cid for cid, ch in enumerate(h_chains) for idx_f, _ in ch}
-    fix_to_vc = {idx_f: cid for cid, ch in enumerate(v_chains) for idx_f, _ in ch}
+    # F02: retain the visual rows for layout, but a shared measurement must
+    # have exactly the same ordinate in the same uninterrupted transverse chain.
+    def projections(chains, axis):
+        groups = {}
+        for cid, chain in enumerate(chains):
+            for i, point in chain:
+                groups.setdefault((cid, point[axis]), []).append((i, point))
+        return list(groups.values())
+
+    x_columns = projections(v_chains, 0)
+    y_rows = projections(h_chains, 1)
+    fix_to_hc = {idx_f: cid for cid, ch in enumerate(y_rows) for idx_f, _ in ch}
+    fix_to_vc = {idx_f: cid for cid, ch in enumerate(x_columns) for idx_f, _ in ch}
 
     TH_SHEET = 165.0  # Matches DIMSTYLE '睿光标注' (DIMTXT=5.5 * DIMSCALE=30 = 165mm, ~2.6mm on A3)
-    TXT_OFF = 112.0 / max(0.5, plan_s)
-    fix_boxes = [(fx - 105.0, fy - 105.0, fx + 105.0, fy + 105.0) for fx, fy in fixtures]
+    TXT_OFF = 112.0 * inv_scale
+    if fixture_extents is None:
+        fixture_extents = [(105.0 * inv_scale,) * 4] * n_fix
+    fix_boxes = [(x-l, y-b, x+r, y+t) for (x, y), (l, b, r, t)
+                 in zip(fixtures, fixture_extents, strict=True)]
+    tick = 0.5 * 1.6 * 30.0 * inv_scale  # half the nominal _ArchTick size
     text_boxes: list[tuple[float, float, float, float]] = []
     dim_lines_h: list[tuple[float, float, float]] = []
     dim_lines_v: list[tuple[float, float, float]] = []
@@ -1736,15 +2162,17 @@ def compute_p008_complete_dims(
         return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
 
     def text_box_for(orient: str, tx: float, ty: float, val: str, th: float = TH_SHEET) -> tuple[float, float, float, float]:
-        k = 1.0 / max(0.5, plan_s)
-        hl, hh = (0.34 * len(val) + 0.25) * th * k, 0.58 * th * k
+        k = inv_scale
+        # The Standard font in a plotted native dimension has an em box
+        # about 1.40 × DIMTXT and a digit advance of 0.78 × DIMTXT.
+        hl, hh = (0.39 * len(val) + 0.16) * th * k, 0.74 * th * k
         return (tx - hl, ty - hh, tx + hl, ty + hh) if orient == "H" else (tx - hh, ty - hl, tx + hh, ty + hl)
 
     def box_penalty(bx: tuple[float, float, float, float], anchor_xy: tuple[float, float] | None = None) -> float:
         pen = 0.0
         for tb in text_boxes:
             if _ov(bx, tb):
-                pen += 1200.0
+                pen += 12000.0
         for fb in fix_boxes:
             if _ov(bx, fb):
                 pen += 350.0
@@ -1760,11 +2188,14 @@ def compute_p008_complete_dims(
         for wx1, wy, wx2, _ in h_walls:
             if bx[1] < wy < bx[3] and bx[0] < max(wx1, wx2) and bx[2] > min(wx1, wx2):
                 pen += 70.0
+        # Reserve the full font box against other labels, but only the
+        # printed glyphs against lines (the em box includes whitespace).
+        pad = 0.16 * TH_SHEET * inv_scale
         for dx1, dx2, dy in dim_lines_h:
-            if bx[1] < dy < bx[3] and bx[0] < max(dx1, dx2) and bx[2] > min(dx1, dx2):
+            if bx[1]+pad < dy < bx[3]-pad and bx[0] < max(dx1, dx2) and bx[2] > min(dx1, dx2):
                 pen += 140.0
         for dy1, dy2, dx in dim_lines_v:
-            if bx[0] < dx < bx[2] and bx[1] < max(dy1, dy2) and bx[3] > min(dy1, dy2):
+            if bx[0]+pad < dx < bx[2]-pad and bx[1] < max(dy1, dy2) and bx[3] > min(dy1, dy2):
                 pen += 140.0
         return pen
 
@@ -1776,9 +2207,12 @@ def compute_p008_complete_dims(
         for wx1, wy, wx2, _ in h_walls:
             if abs(wy - ly) < 75.0 and lo < max(wx1, wx2) and hi > min(wx1, wx2):
                 pen += 300.0
-        for fx, fy in fixtures:
-            if lo + 30.0 < fx < hi - 30.0 and abs(fy - ly) < 95.0:
+        for box in fix_boxes:
+            if _ov((lo-tick, ly-tick, hi+tick, ly+tick), box):
                 pen += 250.0
+        for box in text_boxes:
+            if _ov((lo-tick, ly-tick, hi+tick, ly+tick), box):
+                pen += 350.0
         for dx1, dx2, dy in dim_lines_h:
             if abs(dy - ly) < 120.0 and lo < max(dx1, dx2) and hi > min(dx1, dx2):
                 pen += 250.0
@@ -1792,9 +2226,12 @@ def compute_p008_complete_dims(
         for wx, wy1, _, wy2 in v_walls:
             if abs(wx - lx) < 75.0 and lo < max(wy1, wy2) and hi > min(wy1, wy2):
                 pen += 300.0
-        for fx, fy in fixtures:
-            if lo + 30.0 < fy < hi - 30.0 and abs(fx - lx) < 95.0:
+        for box in fix_boxes:
+            if _ov((lx-tick, lo-tick, lx+tick, hi+tick), box):
                 pen += 250.0
+        for box in text_boxes:
+            if _ov((lx-tick, lo-tick, lx+tick, hi+tick), box):
+                pen += 350.0
         for dy1, dy2, dx in dim_lines_v:
             if abs(dx - lx) < 120.0 and lo < max(dy1, dy2) and hi > min(dy1, dy2):
                 pen += 250.0
@@ -1804,8 +2241,30 @@ def compute_p008_complete_dims(
     cov_x: set[int] = set()
     cov_y: set[int] = set()
 
+    def extra_positions(axis, x, y, value, initial):
+        # Dense rows: only expand the search when every standard position
+        # hits existing text. Offsets are specified in sheet millimetres.
+        if all(any(_ov(text_box_for(axis, *p, value), b) for b in text_boxes) for p in initial):
+            for sign in (-1, 1):
+                for off in (1.0, 2.2, 3.4, 4.6):
+                    for shift in (-440, -330, -165, 165, 330, 440):
+                        along, normal = shift * inv_scale, sign * off * TXT_OFF
+                        initial.append((x + along, y + normal) if axis == "H" else (x + normal, y + along))
+
+    def length_mm(value):
+        raw = abs(value)
+        if 0 < raw < 1:
+            # Preserve a real short span and never print a zero dimension.
+            size = round(raw, 8)
+            if not size:
+                raise ValueError("[F02] sub-precision fixture spacing")
+            return 1 if size == 1.0 else size
+        # Native DIMDEC=0 rounds positive half millimetres up. Discard
+        # cancellation noise at the same precision used for sub-mm spans.
+        return math.floor(round(raw, 8) + 0.5)
+
     def emit_h_segs(segs_x: list[tuple[float, float, float, float, bool]], y_base: float) -> None:
-        clean_segs = [s for s in segs_x if round(abs(s[2] - s[0])) >= 40]
+        clean_segs = [s for s in segs_x if s[2] != s[0]]
         if not clean_segs:
             return
         ax1, ax2 = min(min(s[0], s[2]) for s in clean_segs), max(max(s[0], s[2]) for s in clean_segs)
@@ -1814,7 +2273,7 @@ def compute_p008_complete_dims(
             ly_t = y_base + cand_off
             sc = abs(cand_off) * 0.08 + line_penalty_h(ax1, ax2, ly_t, y_base)
             for idx_s, (x1, _, x2, _, _) in enumerate(clean_segs):
-                d = round(abs(x2 - x1))
+                d = length_mm(x2 - x1)
                 mx = 0.5 * (x1 + x2)
                 ty = ly_t + (TXT_OFF if not (d < 450 and idx_s % 2 == 1) else -TXT_OFF)
                 sc += box_penalty(text_box_for("H", mx, ty, str(d)), (mx, ly_t))
@@ -1823,15 +2282,17 @@ def compute_p008_complete_dims(
         ly = y_base + best_off
         dim_lines_h.append((ax1, ax2, ly))
         for idx_s, (x1, y1, x2, y2, is_w) in enumerate(clean_segs):
-            d = round(abs(x2 - x1))
-            val, mx = str(d), 0.5 * (x1 + x2)
+            d = length_mm(x2 - x1)
+            val, mx = (f"{d:.8f}".rstrip("0") if d < 1 else str(d)), 0.5 * (x1 + x2)
             default_pt = (mx, ly + TXT_OFF)
             cpts = [
                 default_pt, (mx, ly - TXT_OFF),
+                (mx, ly + 3.4 * TXT_OFF), (mx, ly - 3.4 * TXT_OFF),
                 (mx, ly + 2.2 * TXT_OFF), (mx, ly - 2.2 * TXT_OFF),
                 (mx + 180.0, ly + TXT_OFF), (mx - 180.0, ly + TXT_OFF),
                 (mx + 180.0, ly - TXT_OFF), (mx - 180.0, ly - TXT_OFF),
             ]
+            extra_positions("H", mx, ly, val, cpts)
             prefer_alt = (d < 450 and idx_s % 2 == 1)
             tx, ty = min(
                 cpts,
@@ -1848,7 +2309,7 @@ def compute_p008_complete_dims(
             })
 
     def emit_v_segs(segs_y: list[tuple[float, float, float, float, bool]], x_base: float) -> None:
-        clean_segs = [s for s in segs_y if round(abs(s[3] - s[1])) >= 40]
+        clean_segs = [s for s in segs_y if s[3] != s[1]]
         if not clean_segs:
             return
         ay1, ay2 = min(min(s[1], s[3]) for s in clean_segs), max(max(s[1], s[3]) for s in clean_segs)
@@ -1857,7 +2318,7 @@ def compute_p008_complete_dims(
             lx_t = x_base + cand_off
             sc = abs(cand_off) * 0.08 + line_penalty_v(ay1, ay2, lx_t, x_base)
             for idx_s, (_, y1, _, y2, _) in enumerate(clean_segs):
-                d = round(abs(y2 - y1))
+                d = length_mm(y2 - y1)
                 my = 0.5 * (y1 + y2)
                 tx = lx_t + (-TXT_OFF if not (d < 450 and idx_s % 2 == 1) else TXT_OFF)
                 sc += box_penalty(text_box_for("V", tx, my, str(d)), (lx_t, my))
@@ -1866,15 +2327,17 @@ def compute_p008_complete_dims(
         lx = x_base + best_off
         dim_lines_v.append((ay1, ay2, lx))
         for idx_s, (x1, y1, x2, y2, is_w) in enumerate(clean_segs):
-            d = round(abs(y2 - y1))
-            val, my = str(d), 0.5 * (y1 + y2)
+            d = length_mm(y2 - y1)
+            val, my = (f"{d:.8f}".rstrip("0") if d < 1 else str(d)), 0.5 * (y1 + y2)
             default_pt = (lx - TXT_OFF, my)
             cpts = [
                 default_pt, (lx + TXT_OFF, my),
+                (lx - 3.4 * TXT_OFF, my), (lx + 3.4 * TXT_OFF, my),
                 (lx - 2.2 * TXT_OFF, my), (lx + 2.2 * TXT_OFF, my),
                 (lx - TXT_OFF, my + 180.0), (lx - TXT_OFF, my - 180.0),
                 (lx + TXT_OFF, my + 180.0), (lx + TXT_OFF, my - 180.0),
             ]
+            extra_positions("V", lx, my, val, cpts)
             prefer_alt = (d < 450 and idx_s % 2 == 1)
             tx, ty = min(
                 cpts,
@@ -1891,32 +2354,94 @@ def compute_p008_complete_dims(
             })
 
     # Phase 1: Multi-lamp horizontal chains (CLOSED BOTH WALLS: Wall_L -> L0 -> ... -> Lk -> Wall_R)
-    drawn_h_ys: dict[tuple[int, ...], list[float]] = {}
+    corners = [list(structural_corners(wall_segs, axis)) for axis in (0, 1)]
+
+    caps = [list(wall_caps(wall_segs, axis)) for axis in (0, 1)]
+
+    def outer_return(corner, point, axis):
+        # A projecting corner turns away from the lamp. Require the same
+        # long wall face in both views AND a ceiling stroke on that datum
+        # under the lamp. Dimension to the actual corner, never to a gap.
+        cross = 1 - axis
+        level, end, lamp = corner[axis], corner[cross], point[cross]
+
+        def spans(lines):
+            for seg in lines:
+                if (abs(seg[axis] - level) <= JOIN_MM and abs(seg[axis+2] - level) <= JOIN_MM
+                        and abs(seg[cross] - seg[cross+2]) >= 240):
+                    yield tuple(sorted((seg[cross], seg[cross+2])))
+
+        ceiling = set(spans(ceil_segs or ()))
+        shared = ceiling.intersection(spans(plan_segs or ()))
+        if not any(end in face and face in shared for face in spans(wall_segs)):
+            return False
+        return any(lo <= lamp <= hi and max(lo-end, end-hi) <= 110 for lo, hi in ceiling)
+
+    def corner_end(point, axis, sign):
+        # Use only a visible, measured end of an adjoining structural wall.
+        # The source wall must run past the fixture, with a real return.
+        a, b = point[axis], point[1-axis]
+        choices = []
+        parallel, across = (crosses_v_wall, crosses_h_wall) if axis == 0 else (crosses_h_wall, crosses_v_wall)
+        for cap in caps[axis]:
+            tip = (cap[axis] + cap[axis+2])/2
+            distance = sign*(tip-a)
+            lo, hi = sorted((cap[1-axis], cap[3-axis]))
+            if lo <= b <= hi and 50 <= distance <= 2600 and not parallel(a, tip, b, include_doors=True):
+                choices.append((distance, tip, distance, b, 1))
+        outer = []
+        for corner, other in corners[axis]:
+            tip, lateral = corner[axis], corner[1-axis]
+            distance, offset = sign*(tip-a), abs(lateral-b)
+            if (50 <= distance <= 2600 and offset <= 1150
+                    and not parallel(a, tip, b, include_doors=True)
+                    and not across(b, lateral, a, include_doors=True)
+                    and not across(b, lateral, tip, include_doors=True)):
+                if sign*(other[axis]-a) <= 0:
+                    choices.append((distance+offset, tip, distance, lateral, 1))
+                elif outer_return(corner, point, axis):
+                    outer.append((distance+offset, tip, distance, lateral, 1))
+        if not choices:
+            choices = outer
+        return min(choices)[1:] if choices else None
+
+    def supported_end(wall, opposite):
+        # Beyond the former 2600 mm cut-off allow a direct projection only.
+        # Keep the 6800 mm search bound and intervening wall/door barriers.
+        return wall and (wall[3] == 1 or (wall[3] == 2 and wall[1] <= 2600) or not opposite)
+
+    drawn_h_ys: dict[tuple, list[float]] = {}
     for ch in sorted([c for c in h_chains if len(c) >= 2], key=lambda c: -c[0][1][1]):
         vc_sig = tuple(fix_to_vc[i] for i, _ in ch)
         y_base = sum(p[1] for _, p in ch) / len(ch)
+        p_first, p_last = ch[0][1], ch[-1][1]
+        wl, wr = nearest_v_wall(p_first[0], p_first[1], "L"), nearest_v_wall(p_last[0], p_last[1], "R")
+        if not supported_end(wl, wr):
+            wl = corner_end(p_first, 0, -1)
+        if not supported_end(wr, wl):
+            wr = corner_end(p_last, 0, 1)
+        # L-shaped rooms can share lamp columns while their wall ends differ.
+        vc_sig = (vc_sig, wl[0] if wl else None, wr[0] if wr else None)
         if any(abs(py - y_base) <= 2400.0 for py in drawn_h_ys.get(vc_sig, [])):
             cov_x.update(i for i, _ in ch)
             continue
-        p_first, p_last = ch[0][1], ch[-1][1]
-        wl, wr = nearest_v_wall(p_first[0], p_first[1], "L"), nearest_v_wall(p_last[0], p_last[1], "R")
         segs_x: list[tuple[float, float, float, float, bool]] = []
-        if wl and (wl[1] <= 2600.0 or not wr):
+        if supported_end(wl, wr):
             segs_x.append((wl[0], wl[2], p_first[0], p_first[1], True))
         for a, b in zip(ch, ch[1:]):
             segs_x.append((a[1][0], a[1][1], b[1][0], b[1][1], False))
-        if wr and ((wr[3] <= 2 and wr[1] <= 2600.0) or not wl):
+        if supported_end(wr, wl):
             segs_x.append((p_last[0], p_last[1], wr[0], wr[2], True))
         emit_h_segs(segs_x, y_base)
         drawn_h_ys.setdefault(vc_sig, []).append(y_base)
         cov_x.update(i for i, _ in ch)
 
-    for ch in v_chains:
+    for ch in x_columns:
         if any(i in cov_x for i, _ in ch):
             cov_x.update(i for i, _ in ch)
 
     # Phase 2: Remaining vertical columns / isolated lamps get closed wall-to-wall (centered) or single wall-wash X
-    for ch in v_chains:
+    for ch in x_columns:
         if all(i in cov_x for i, _ in ch):
             continue
         best_idx, best_sc = 0, 1e12
@@ -1941,21 +2466,30 @@ def compute_p008_complete_dims(
             cov_x.update(i for i, _ in ch)
 
     # Phase 3: Multi-lamp vertical chains (CLOSED TOP-TO-BOTTOM, using tray cove for tray-interior centered lamps!)
-    drawn_v_xs: dict[tuple[int, ...], list[float]] = {}
+    drawn_v_xs: dict[tuple, list[float]] = {}
     for ch in sorted([c for c in v_chains if len(c) >= 2], key=lambda c: c[0][1][0]):
         hc_sig = tuple(fix_to_hc[i] for i, _ in ch)
         x_base = sum(p[0] for _, p in ch) / len(ch)
+        p_bot, p_top = ch[0][1], ch[-1][1]
+        _, cove_ty, _ = is_inside_ceiling_tray(p_top[0], p_top[1])
+        _, _, cove_by = is_inside_ceiling_tray(p_bot[0], p_bot[1])
+        wb, wt = nearest_h_wall(p_bot[0], p_bot[1], "B"), nearest_h_wall(p_top[0], p_top[1], "T")
+
+        if not supported_end(wb, wt):
+            wb = corner_end(p_bot, 1, -1)
+        if not supported_end(wt, wb):
+            wt = corner_end(p_top, 1, 1)
+        if cove_by is not None or cove_ty is not None:
+            bottom, top = tray_datums(ch, cove_by, cove_ty, rings, cove_h, crosses_h_wall)
+            if (bottom is not None and top is not None) or (wb and wt):
+                cove_by, cove_ty = bottom, top
+        top_anc = (p_top[0], cove_ty) if cove_ty is not None else ((wt[2], wt[0]) if supported_end(wt, wb) else None)
+        bot_anc = (p_bot[0], cove_by) if cove_by is not None else ((wb[2], wb[0]) if supported_end(wb, wt) else None)
+
+        hc_sig = (hc_sig, bot_anc[1] if bot_anc else None, top_anc[1] if top_anc else None)
         if any(abs(px - x_base) <= 2400.0 for px in drawn_v_xs.get(hc_sig, [])):
             cov_y.update(i for i, _ in ch)
             continue
-        p_bot, p_top = ch[0][1], ch[-1][1]
-        in_tray_top, cove_ty, _ = is_inside_ceiling_tray(p_top[0], p_top[1])
-        in_tray_bot, _, cove_by = is_inside_ceiling_tray(p_bot[0], p_bot[1])
-        wb, wt = nearest_h_wall(p_bot[0], p_bot[1], "B"), nearest_h_wall(p_top[0], p_top[1], "T")
-
-        top_anc = (p_top[0], cove_ty) if (in_tray_top and cove_ty is not None) else ((wt[2], wt[0]) if (wt and ((wt[3] <= 2 and wt[1] <= 2600.0) or not wb)) else None)
-        bot_anc = (p_bot[0], cove_by) if (in_tray_bot and cove_by is not None) else ((wb[2], wb[0]) if (wb and ((wb[3] <= 2 and wb[1] <= 2600.0) or not wt)) else None)
-
         segs_y: list[tuple[float, float, float, float, bool]] = []
         if bot_anc:
             segs_y.append((bot_anc[0], bot_anc[1], p_bot[0], p_bot[1], True))
@@ -1967,12 +2501,12 @@ def compute_p008_complete_dims(
         drawn_v_xs.setdefault(hc_sig, []).append(x_base)
         cov_y.update(i for i, _ in ch)
 
-    for ch in h_chains:
+    for ch in y_rows:
         if any(i in cov_y for i, _ in ch):
             cov_y.update(i for i, _ in ch)
 
     # Phase 4: Remaining horizontal rows / isolated lamps get closed wall-to-wall or single wall-wash Y
-    for ch in h_chains:
+    for ch in y_rows:
         if all(i in cov_y for i, _ in ch):
             continue
         best_idx, best_sc = 0, 1e12
@@ -1996,20 +2530,76 @@ def compute_p008_complete_dims(
             emit_v_segs(segs_y, fx)
             cov_y.update(i for i, _ in ch)
 
+    # The last chain can put a line through an earlier number. With all
+    # chains known, stagger just the affected text. Keep both definition
+    # points and the dimension line fixed, including sub-millimetre spans.
+    strokes = []
+    for d in dims:
+        h = d["orient"] == "H"
+        along, normal = ("x", "y") if h else ("y", "x")
+        lo, hi = sorted((d[along+"1"], d[along+"2"]))
+        level = d["line_coord"]
+        strokes.append((lo, level, hi, level) if h else (level, lo, level, hi))
+        for end in ("1", "2"):
+            x = d[along+end]
+            # DIMFXL=4, DIMEXE=1.5, DIMSCALE=30.
+            sign = 1 if d[normal+end] > level else -1
+            a, b = sorted((level-45.*sign*inv_scale, level+120.*sign*inv_scale))
+            strokes.append((x, a, x, b) if h else (a, x, b, x))
+
+    def obstructed(box, horizontal):
+        # Use the ink area against dimension strokes, the em box against text.
+        px, py = (.14, .12) if horizontal else (.12, .14)
+        px, py = px * TH_SHEET * inv_scale, py * TH_SHEET * inv_scale
+        ink = (box[0]+px, box[1]+py, box[2]-px, box[3]-py)
+        return any(_ov(ink, line) for line in strokes)
+
+    # Try small offsets first. A short span can use the adjacent space.
+    moves = sorted(((off, shift)
+                    for off in (1., -1., 1.7, -1.7, 2.5, -2.5, 3.4, -3.4, 4.6, -4.6)
+                    for shift in range(-600, 601, 30)),
+                   key=lambda item: abs(item[1]) + abs(item[0])*112.)
+    for i in reversed(range(len(dims))):
+        d = dims[i]
+        h = d["orient"] == "H"
+        if not obstructed(text_boxes[i], h):
+            continue
+        key = "x" if h else "y"
+        mid = (d[key+"1"] + d[key+"2"]) / 2.
+        max_shift = max(360., abs(mid-d[key+"1"]) / inv_scale)
+        for off, shift in moves:
+            if abs(shift) > max_shift:
+                continue
+            along = mid + shift*inv_scale
+            normal = d["line_coord"] + off*TXT_OFF*(1 if h else -1)
+            tx, ty = (along, normal) if h else (normal, along)
+            box = text_box_for(d["orient"], tx, ty, d["val"])
+            if (obstructed(box, h) or any(_ov(box, b) for b in fix_boxes)
+                    or any(i != j and _ov(box, b) for j, b in enumerate(text_boxes))):
+                continue
+            text_boxes[i] = box
+            d.update(tx=tx, ty=ty, custom_txt=True)
+            break
+
     n_txt_ov = sum(1 for i in range(len(text_boxes)) for j in range(i + 1, len(text_boxes)) if _ov(text_boxes[i], text_boxes[j]))
+    line_hits = sum(obstructed(box, d["orient"] == "H")
+                    for box, d in zip(text_boxes, dims, strict=True))
     stats = {
         "total_fixtures": n_fix,
         "total_dims": len(dims),
-        "miss_x": [i for i in range(n_fix) if i not in cov_x],
-        "miss_y": [i for i in range(n_fix) if i not in cov_y],
+        **dimension_evidence(fixtures, dims, h_chains, v_chains, wall_segs, cove_h, cove_v,
+                             plan_segs or [], ceil_segs or [], wall_source, partitions),
         "text_overlaps": n_txt_ov,
+        "line_text_hits": line_hits,
     }
     return dims, stats
 
 
-def draw_p008_auto_dims(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext) -> None:
-    """Emit native editable AutoCAD DIMENSIONs ('睿光标注', ACI 220 magenta, DIMFXLON=1, _ArchTick,
-    DIMLFAC=1/plan_scale) with closed wall-to-wall chains & zero overlapping labels (v3.3.4)."""
+def preflight_p008(ctx: ScxProjectContext, *, preview: bool) -> list[dict]:
+    """Return exactly the dimensions the renderer may emit after preflight."""
+    if not any(page == "P008" for page, _ in ctx.sheets):
+        print("[P008 SKIP] page not requested")
+        return []
     fixtures = (
         [tuple(map(float, p)) for p in ctx.raw.get("spots_75", [])]
         + [tuple(map(float, p)) for p in ctx.raw.get("spots_55", [])]
@@ -2017,14 +2607,66 @@ def draw_p008_auto_dims(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext)
         + [_parse_chandelier(c)[0] for c in ctx.raw.get("chandeliers", [])]
     )
     if not fixtures:
-        return
-    wall_segs = ctx.load_wall_segments("plan") or ctx.load_wall_segments("ceil")
-    plan_segs = ctx.load_segments("plan")
-    ceil_segs = ctx.load_segments("ceil")
-    dims, stats = compute_p008_complete_dims(fixtures, wall_segs, ctx.plan_s, plan_segs=plan_segs, ceil_segs=ceil_segs)
+        print("[P008 SKIP] no fixtures")
+        return []
+    role = "plan" if ctx.wall_source("plan") else "ceil"
+    source = ctx.wall_source(role)
+    if not source:
+        configured = any(
+            cfg.get("meta_json") and ctx._res_path(cfg["meta_json"]).is_file()
+            for cfg in (ctx.raw.get("bases", {}).get(key, {}) for key in ("plan", "ceil"))
+        )
+        if preview and not configured:
+            print("[P008 NOT_EVALUATED] demo without wall data. Not cleared for CAD.")
+            return []
+        raise ValueError("[C08/F04] P008 NO_REFERENCE: no verified wall segments")
+    symbols = [(block, float(p.get("rot", 0)) if key == "grilles" else 0.0)
+               for key, block in (("spots_75", "SCX_SPOT_75"), ("spots_55", "SCX_SPOT_55"),
+                                  ("grilles", "SCX_MAG_GRILLE"), ("chandeliers", "SCX_CHANDELIER"))
+               for p in ctx.raw.get(key, [])]
+    extents = [ctx._maybe_orig_box(point, None, compute_block_plan_box(
+                   name, 1.05, ctx.plan_s, rot=angle, tuck=0, meta=ctx.meta), role="ceil")
+               for point, (name, angle) in zip(fixtures, symbols, strict=True)]
+    dims, stats = compute_p008_complete_dims(
+        fixtures, ctx.load_wall_segments(role), ctx.plan_s, fixture_extents=extents,
+        plan_segs=ctx.load_segments("plan"), ceil_segs=ctx.load_segments("ceil"),
+        wall_source=f"{role}.{source}",
+    )
+    ctx.preview_dims = dims
+    checks = ("hard_miss_x", "hard_miss_y", "hard_unclosed_x", "hard_unclosed_y",
+              "unverified", "duplicates")
+    advisory = ("visual_x", "visual_y", "single_side_x", "single_side_y",
+                "nested_tray", "paired_bands", "mixed_reference", "partition_end")
+    details = " ".join(f"{key}={stats[key]}" for key in checks)
+    sources = Counter(s for _, s in stats["anchors"])
+    print(f"[P008] fixtures={len(fixtures)} dims={len(dims)} anchors={len(stats['anchors'])} "
+          f"sources={dict(sources)} {details} text_overlaps={stats['text_overlaps']} "
+          f"line_text_hits={stats['line_text_hits']} (estimate, advisory)")
+    review = " ".join(f"{key}={stats[key]}" for key in advisory if stats[key])
+    if review:
+        print(f"[P008 REVIEW] {review} (verify these references before delivery)")
+    if not dims:
+        raise ValueError("[F04] P008 NO_DIMENSIONS: no usable measurements")
+    if any(stats[key] for key in checks):
+        raise ValueError("[F01] P008 INCOMPLETE: check fixture indices and anchor sources above")
+    # This compatibility pass is for offline inspection. Keep the existing
+    # exact positioning and closure requirements for drawing generation.
+    if not preview and any(stats[k] for k in ("miss_x", "miss_y", "unclosed_x", "unclosed_y", "partition_end")):
+        raise ValueError("[F01] P008 INCOMPLETE: exact positioning and closure required for CAD")
+    if review:
+        print("[P008 PASS] no hard failures. Manual review required for the flagged dimensions.")
+    else:
+        print("[P008 PASS] both axes located, main chains closed")
+    return dims
+
+
+def draw_p008_auto_dims(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext,
+                        dims: list[dict] | None = None) -> None:
+    """Emit the preflighted dimensions without a second layout pass."""
+    if dims is None:
+        dims = preflight_p008(ctx, preview=False)
     if not dims:
         return
-
     layer = "SCX-标注-灯具定位"
     b.ensure_dimstyle_rigvon(plan_s=ctx.plan_s, style_name="睿光标注", layer=layer, color=220)
     b.sess._forms.append(f'(setvar "CLAYER" "{layer}")')
@@ -2039,12 +2681,14 @@ def draw_p008_auto_dims(b: ScxDrawingBuilder, ox: float, ctx: ScxProjectContext)
             lx, _ = ctx.pt(ox, d["line_coord"], 0.0)
             line_pt = (lx, 0.5 * (p1[1] + p2[1]))
         txt_pt = ctx.pt(ox, d["tx"], d["ty"]) if d.get("custom_txt") else None
+        decimals = len(d.get("val", "").partition(".")[2])
+        if decimals:
+            b.sess._forms.append(f'(setvar "DIMDEC" {decimals})')
         b.add_linear_dim(layer, p1, p2, line_pt, orient=d["orient"], text_pt=txt_pt)
+        if decimals:
+            b.sess._forms.append('(setvar "DIMDEC" 0)')
     b.sess._forms.append('(setvar "CLAYER" "0")')
-    print(
-        f"   P008 auto-generated {stats['total_dims']} native '睿光标注' DIMENSIONs (ACI 220, DIMLFAC={1.0/max(0.05, ctx.plan_s):.4f}, "
-        f"{stats['total_fixtures']} lamps, miss_x={len(stats['miss_x'])}, miss_y={len(stats['miss_y'])}, text_ov={stats['text_overlaps']})."
-    )
+    print(f"   P008 generated {len(dims)} native dimensions (ACI 220).")
 
 
 def _longest_seg_mid(pts: list[tuple[float, float]]) -> tuple[float, float, float]:
@@ -2060,8 +2704,41 @@ def _longest_seg_mid(pts: list[tuple[float, float]]) -> tuple[float, float, floa
     return best
 
 
+def _fingerprint(ctx, routes, dims):
+    if digest(ctx.spec_path) != ctx.spec_hash or read_catalog(ROOT) != ctx.catalog:
+        raise ValueError("A12: inputs changed since project loading")
+    files = [TPL_DWG, LIN_FILE, ROOT / "autocad-mac-mcp" / "server.py", *sorted((ROOT / "engine").glob("*.py"))]
+    for cfg in ctx.raw.get("bases", {}).values():
+        files.extend(ctx._res_path(cfg[k]) for k in ("meta_json", "grey_lsp") if cfg.get(k))
+    state = [ctx.owner, ctx.draw_date, ctx.cover_date, ctx.spec_hash, ctx.catalog, ctx.keep_orig_icons, ctx.sheets, routes, dims,
+             [digest(p) if p.is_file() else None for p in files]]
+    return hashlib.sha256(json.dumps(state, ensure_ascii=False).encode()).hexdigest()
+
+
+def _begin_preview(ctx, proof):
+    # A failed repeat must not leave a prior successful run looking current.
+    marker = ctx.out_qa_dir / ".scx-preview-owner"
+    try:
+        with marker.open("x", encoding="ascii") as f:
+            f.write(ctx.owner)
+    except FileExistsError:
+        if marker.is_symlink() or marker.read_text(encoding="ascii") != ctx.owner:
+            raise ValueError("A12: preview folder belongs to another project")
+    proof.unlink(missing_ok=True)
+
+
+def _isolate_draft(ctx):
+    folder = Path(tempfile.mkdtemp(prefix="草稿_", dir=ctx.out_dir))
+    ctx.out_dir = folder
+    for field in ("out_dwg", "out_merged_pdf", "out_pdf_dir", "out_qa_dir"):
+        setattr(ctx, field, folder / getattr(ctx, field).name)
+    ctx.out_pdf_dir.mkdir()
+    ctx.out_qa_dir.mkdir()
+    print(f"[A12] Draft only: {folder}")
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Rigvon 沈晨笑标准版 v3.2 Generic Config-Driven CAD Builder")
+    ap = argparse.ArgumentParser(description="Rigvon 沈晨笑标准版 v3.3.4 Generic Config-Driven CAD Builder")
     ap.add_argument("--spec", type=Path, required=True, help="Path to project_spec.json")
     ap.add_argument("--preview-only", action="store_true", help="1-second offline PIL previews + 5-gate QA only")
     ap.add_argument("--no-pdf", action="store_true", help="Skip PDF export & merge; save editable DWG + Gate 6 extents check only (#13)")
@@ -2070,19 +2747,42 @@ def main() -> None:
     args = ap.parse_args()
 
     ctx = ScxProjectContext(args.spec, keep_orig_icons=args.keep_orig_icons)
+    proof = ctx.out_qa_dir / "preview.sha256"
+    if args.preview_only:
+        _begin_preview(ctx, proof)
+    else:
+        validate_bases(ctx)
+        if args.force or ctx.partial_sheets or args.no_pdf:
+            _isolate_draft(ctx)
     mode_tag = " [KEEP-ORIG-ICONS]" if ctx.keep_orig_icons else ""
-    print(f"=== Rigvon SCX v3.3 Runner{mode_tag}: {ctx.project_name} ({len(ctx.sheets)} sheets, auto_fit scale={ctx.plan_s}, center=({ctx.plan_cx},{ctx.plan_cy})) ===")
+    print(f"=== Rigvon SCX v3.3.4 Runner{mode_tag}: {ctx.project_name} ({len(ctx.sheets)} sheets, auto_fit scale={ctx.plan_s}, center=({ctx.plan_cx},{ctx.plan_cy})) ===")
     t0 = time.time()
     routes = compute_all_routes(ctx)
     print(f"   Computed all routes in {time.time() - t0:.2f}s")
+    point_list = json.dumps(routes["p3_eib"], ensure_ascii=False, separators=(",", ":"))
+    print(f"[E18] P003 KNX vertices sha256={hashlib.sha256(point_list.encode()).hexdigest()}")
     n_cross, n_ov, n_gap, n_miss, n_lay = run_five_qa_gates(ctx, routes)
-    render_previews(ctx, routes)
+    # Always leave a diagnostic image, including failed and partial dimension plans.
+    try:
+        p008_dims = preflight_p008(ctx, preview=args.preview_only)
+    finally:
+        if args.preview_only:
+            render_previews(ctx, routes)
+    ctx.fingerprint = _fingerprint(ctx, routes, p008_dims)
 
     if args.preview_only:
         if n_cross or n_ov or n_gap or n_miss or n_lay:
             print(f"WARNING: 5-Gate QA NOT clean (cross={n_cross}, overlap={n_ov}, gap={n_gap}, missing={n_miss}, layout={n_lay}). Fix project_spec.json before live CAD build!")
             sys.exit(2)
-        print("ALL 5 QA GATES PASSED (0 / 0 / 0 / 0 / 0)! Ready for live AutoCAD build.")
+        try:
+            validate_bases(ctx)
+            if preflight_p008(ctx, preview=False) != p008_dims:
+                raise ValueError("P008 strict replay differs")
+        except (OSError, ValueError) as exc:
+            print(f"[F04 DIAGNOSTIC ONLY] {exc}. No CAD preview certificate.")
+        else:
+            atomic_write(proof, ctx.fingerprint.encode())
+        print("ALL 5 QA GATES PASSED (offline hard checks). Review advisories and P008 status separately.")
         return
 
     if (n_cross or n_ov or n_gap or n_miss or n_lay) and not args.force:
@@ -2092,103 +2792,129 @@ def main() -> None:
             "Fix project_spec.json first, or pass --force explicitly."
         )
 
-    os.environ["ACMCP_KEEP_FOCUS"] = "1"
+    if not args.force and (not proof.is_file() or proof.read_text() != ctx.fingerprint):
+        raise ValueError("A12: run --preview-only again, inputs or routes changed")
+    import server
+    from cad_engine import RigvonCadSession, owned_copy
+
+    with server.session_lease("scx_build", agent="scx_project_runner"), server.batch_focus():
+        if server.is_doc_open(ctx.out_dwg):
+            raise RuntimeError("A05: delivery drawing already open")
+        if ctx.fingerprint != _fingerprint(ctx, routes, p008_dims):
+            raise ValueError("A12: project changed after preflight")
+        with owned_copy(server, TPL_DWG, STAGES, "build") as (work, close):
+            work_name = work.name
+            sess = RigvonCadSession(work_name=work.name, work_dir=work.parent)
+            ctx.scratch = work.parent
+
+            def finish():
+                close()
+                if server.missing_references() or ctx.fingerprint != _fingerprint(ctx, routes, p008_dims):
+                    raise RuntimeError("A08/A12: unverified references or changed inputs")
+                validate_bases(ctx)
+
+            sess.before_publish = finish
+            stage_lin = work.parent / "rigvon_scx.lin"
+            shutil.copy2(LIN_FILE, stage_lin)
+            lin_s = str(stage_lin).replace("\\", "/")
+
+            with temporary_lisp("custom") as cblk_lsp:
+                cblk_lsp.write_text('(setvar "CMDECHO" 0)\n(setvar "EXPERT" 5)\n' + build_all_custom_blocks_lisp(inherit_dot=BRANCH in ctx.linetypes) + '\n"ok"\n', encoding="utf-8")
+
+                line_names = " ".join(f'"{name}"' for name in ctx.linetypes)
+                block_names = " ".join(f'"{name}"' for name in ALL_49_BLOCKS)
+                init_lisp = f"""
+                (setvar "CMDECHO" 0)
+                (setvar "OSMODE" 0)
+                (setvar "ATTDIA" 0)
+                (setvar "ATTREQ" 0)
+                (setvar "EXPERT" 5)
+                (setq _ss_w (ssget "_X" '((410 . "Model")))) (if _ss_w (command "_.ERASE" _ss_w ""))
+                (foreach _st '("Standard" "cable_text" "CHN" "111" "_TEL_DIM" "思源黑体" "黑体" "宋体" "Arial")
+                  (if (tblsearch "STYLE" _st)
+                    (progn
+                      (setq _se (entget (tblobjname "STYLE" _st)))
+                      (setq _se (subst (cons 3 "Arial Unicode MS") (assoc 3 _se) _se))
+                      (if (assoc 4 _se) (setq _se (subst (cons 4 "") (assoc 4 _se) _se)))
+                      (entmod _se))))
+                (foreach _lt '({line_names})
+                  (command "_.-LINETYPE" "_L" _lt "{lin_s}" ""))
+                (if (member nil (mapcar '(lambda (n) (tblsearch "BLOCK" n)) '({block_names}))) (load "{str(cblk_lsp).replace(chr(92), '/')}"))
+                (if (tblsearch "LAYER" "SCX-底图-灰阶") (command "_.-LAYER" "_LW" "0.05" "SCX-底图-灰阶" ""))
+                (if (tblsearch "LAYER" "SCX-标注-灯具定位") (command "_.-LAYER" "_C" "220" "SCX-标注-灯具定位" ""))
+                (setvar "LWDEFAULT" 9)
+                (setvar "LTSCALE" 10.0)
+                (setvar "CELTSCALE" 0.3)
+                (setvar "INSUNITS" 4)
+                (setvar "CLAYER" "0")
+                (if (or (member nil (mapcar '(lambda (n) (tblsearch "BLOCK" n)) '({block_names})))
+                        (member nil (mapcar '(lambda (n) (tblsearch "LTYPE" n)) '({line_names}))))
+                  "MISSING_TEMPLATE_SYMBOL" (strcat "init_ok|TILEMODE=" (itoa (getvar "TILEMODE"))))
+                """
+                receipt = server.run_lisp(init_lisp, timeout=120, expected_path=sess.work_dwg).strip().strip('"')
+            if receipt != "init_ok|TILEMODE=1":
+                raise RuntimeError(f"G03: template initialization failed: {receipt}")
+            print("2. Initialized environment:", receipt)
+
+            _run_live_sheets(ctx, sess, routes, p008_dims, args, work_name)
+
+
+def _run_live_sheets(ctx: ScxProjectContext, sess, routes: dict, p008_dims: list[dict], args, work_name: str) -> None:
     import server  # noqa: E402
-    from cad_engine import RigvonCadSession  # noqa: E402
+    from scx_bases import file_hash, required_bases, verify_base_program
+    from cad_engine import require_page
 
-    work_name = f"_{ctx.raw['project'].get('slug', 'scx')[:18]}_work.dwg"
-    if server._running():
-        for nm in (work_name, ctx.out_dwg.name):
-            try:
-                if nm in server.autocad_drawings():
-                    server.autocad_switch_drawing(nm)
-                    time.sleep(0.3)
-                    server.run_lisp('(command "_.CLOSE" "_Y")', timeout=12)
-                    time.sleep(0.5)
-            except Exception:
-                pass
-
-    sess = RigvonCadSession(work_name=work_name, keep_focus=True)
-    sess.work_dwg.unlink(missing_ok=True)
-    shutil.copy2(TPL_DWG, sess.work_dwg)
-    os.chmod(sess.work_dwg, 0o644)
-    print("1. Opened 49-block master template:", server.autocad_target(str(sess.work_dwg)))
-
-    stage_lin = STAGES / "rigvon_scx.lin"
-    shutil.copy2(LIN_FILE, stage_lin)
-    lin_s = str(stage_lin).replace("\\", "/")
-
-    cblk_lsp = STAGES / "scx_custom_v3.lsp"
-    cblk_lsp.write_text('(setvar "CMDECHO" 0)\n(setvar "EXPERT" 5)\n' + build_all_custom_blocks_lisp() + '\n"ok"\n', encoding="utf-8")
-
-    init_lisp = f"""
-    (setvar "CMDECHO" 0)
-    (setvar "OSMODE" 0)
-    (setvar "ATTDIA" 0)
-    (setvar "ATTREQ" 0)
-    (setvar "EXPERT" 5)
-    (setq _ss_w (ssget "_X" '((410 . "Model")))) (if _ss_w (command "_.ERASE" _ss_w ""))
-    (foreach _st '("Standard" "cable_text" "CHN" "111" "_TEL_DIM" "思源黑体" "黑体" "宋体" "Arial")
-      (if (tblsearch "STYLE" _st)
-        (progn
-          (setq _se (entget (tblobjname "STYLE" _st)))
-          (setq _se (subst (cons 3 "Arial Unicode MS") (assoc 3 _se) _se))
-          (if (assoc 4 _se) (setq _se (subst (cons 4 "") (assoc 4 _se) _se)))
-          (entmod _se))))
-    (foreach _lt '("CAT6_LINE" "BVR2X4_LINE" "BV2X1.5_LINE" "RVV2X1.5_LINE" "KNX_LINE" "LED_LINE" "EIB" "RVVSP2X1_5_LONG")
-      (command "_.-LINETYPE" "_L" _lt "{lin_s}" ""))
-    (if (or (not (tblsearch "BLOCK" "SCX_KNX_PANEL_1")) (not (tblsearch "BLOCK" "SCX_MOD_ABB_DALI")) (not (tblsearch "BLOCK" "SCX_MOD_HUIFENG_K19")) (not (tblsearch "BLOCK" "SCX_MOD_THINKA"))) (load "{str(cblk_lsp).replace(chr(92), '/')}"))
-    (if (tblsearch "LAYER" "SCX-底图-灰阶") (command "_.-LAYER" "_LW" "0.05" "SCX-底图-灰阶" ""))
-    (if (tblsearch "LAYER" "SCX-标注-灯具定位") (command "_.-LAYER" "_C" "220" "SCX-标注-灯具定位" ""))
-    (setvar "LWDEFAULT" 9)
-    (setvar "LTSCALE" 10.0)
-    (setvar "CELTSCALE" 0.3)
-    (setvar "INSUNITS" 4)
-    (setvar "CLAYER" "0")
-    (strcat "init_ok|METALMODE=" (itoa (getvar "METALMODE")))
-    """
-    print("2. Initialized environment:", server.run_lisp(init_lisp, timeout=120))
-
-    # Build architectural base blocks (v3.2 #01 auto-resolve orig_center from meta_json + #04 crisp grey P008 base!)
+    # P005, P006 and P008 use the grey ceiling only. No implicit plan substitution.
     bases_cfg = ctx.raw.get("bases", {})
     built_bases: dict[str, str] = {}
-    for bkey, blk_name, lw, c1, c2 in [
-        ("plan", "SCX_BASE_PLAN_GREY", 5, 8, 252),
-        ("ceil", "SCX_BASE_CEIL_GREY", 5, 8, 252),
-        ("ceil_color", "SCX_BASE_CEIL_COLOR", 9, 8, 252),
-    ]:
-        cfg = bases_cfg.get(bkey) or (bases_cfg.get("ceil") if bkey == "ceil_color" else None)
-        if not cfg:
-            continue
-        src_lsp = ctx._res_path(cfg.get("color_lsp" if bkey == "ceil_color" else "grey_lsp"))
-        if not src_lsp.exists():
-            continue
-        norm_lsp = STAGES / f"_runner_{bkey}.lsp"
-        _ensure_thin_base_lsp(src_lsp, norm_lsp, col_solid=c1, col_dashed=c2, lw_code=lw)
-        orig_c = ctx.resolve_orig_center(cfg)
-        n_ent = sess.build_base_block_from_lsp(blk_name, norm_lsp, orig_c)
+    for bkey in required_bases(ctx):
+        blk_name = f"SCX_BASE_{bkey.upper()}_GREY"
+        cfg = bases_cfg[bkey]
+        src_lsp = ctx._res_path(cfg["grey_lsp"])
+        metadata = json.loads(ctx._res_path(cfg["meta_json"]).read_text(encoding="utf-8"))
+        if file_hash(src_lsp) != metadata["grey_sha256"]:
+            raise RuntimeError(f"C02: {bkey} base changed after preflight")
+        with temporary_lisp(f"runner_{bkey}") as norm_lsp:
+            _ensure_thin_base_lsp(src_lsp, norm_lsp, col_solid=8, col_dashed=252, lw_code=5)
+            verify_base_program(norm_lsp, metadata["geometry_count"])
+            orig_c = ctx.resolve_orig_center(cfg)
+            n_ent = sess.build_base_block_from_lsp(blk_name, norm_lsp, orig_c)
+        if n_ent <= 0 or n_ent != metadata["geometry_count"]:
+            raise RuntimeError(f"C02: incomplete {bkey} block ({n_ent}/{metadata['geometry_count']})")
         built_bases[bkey] = blk_name
         print(f"   Base block {blk_name}: {n_ent} entities (orig_center={orig_c})")
 
     b = ScxDrawingBuilder(sess)
 
-    def _place_base(ox: float, bkey: str, show_rooms: bool = False) -> None:
-        blk = built_bases.get(bkey) or built_bases.get("plan")
-        if blk:
-            b.place_block(blk, ox + ctx.plan_cx, ctx.plan_cy, sx=ctx.plan_s, layer="SCX-底图-灰阶")
+    def _place_base(ox: float, bkey: str, show_rooms: bool = False, caption=None) -> None:
+        blk = built_bases[bkey]
+        b.place_block(blk, ox + ctx.plan_cx, ctx.plan_cy, sx=ctx.plan_s, layer="SCX-底图-灰阶")
+        # Stop the staged load on missing definition or failed INSERT, before saving a blank page.
+        insert = sess._forms[-1]
+        sess._forms[-1] = f'(if (and (tblsearch "BLOCK" "{blk}") {insert}) T (exit))'
         if show_rooms:
             for rl in ctx.raw.get("room_labels", []):
-                b.add_mtext("SCX-图例与文字", *ctx.pt(ox, float(rl["pt"][0]), float(rl["pt"][1])), rl["text"], height=195.0, attach=5, color=8)
+                pos = ctx.pt(ox, float(rl["pt"][0]), float(rl["pt"][1]))
+                if caption:
+                    pos = caption(*pos, rl["text"], 195., None)
+                b.add_mtext("SCX-图例与文字", *pos, rl["text"], height=195.0, attach=5, color=8)
 
-    n_k = len(ctx.ac_hatches)
-    k_range = f"K1-K{n_k}" if n_k > 1 else "K1"
+    k_range = hatch_label(ctx.ac_hatches)
+
+    def legend(ox, oy, rows, **kwargs):
+        if not ctx.ac_hatches:
+            rows = [item for item in rows if item.get("block") != "SCX_AC_HATCH"]
+        b.draw_left_legend(ox, oy, rows, **kwargs)
+
     n_p4 = sum(1 for p in ctx.raw.get("panels", []) if int(p.get("keys", 8)) <= 4)
     n_p6 = sum(1 for p in ctx.raw.get("panels", []) if int(p.get("keys", 8)) == 6)
     n_p8 = sum(1 for p in ctx.raw.get("panels", []) if int(p.get("keys", 8)) >= 8)
     n_open = sum(1 for c in ctx.raw.get("curtains", []) if c.get("kind", "open") == "open")
     n_roll = sum(1 for c in ctx.raw.get("curtains", []) if c.get("kind") == "roller")
 
+    page_counts = {}
     for idx, (sno, title) in enumerate(ctx.sheets):
+        start = len(sess._forms)
         ox = idx * SHEET_PITCH_X
         if sno == "P000":
             b.draw_cover_sheet(ox, 0.0, ctx.project_name, ctx.designer, ctx.reviewer, ctx.cover_date, ctx.phone)
@@ -2200,7 +2926,9 @@ def main() -> None:
             draw_p002_standard(b, ox, ctx)
         elif sno == "P003":
             b.draw_sheet_frame(ox, 0.0, ctx.project_name, title, sno, ctx.draw_date, ctx.designer, ctx.reviewer)
-            _place_base(ox, "plan", show_rooms=True)
+            _, devices, _, wires = _p003_geometry(ctx, routes)
+            caption = _device_captions(ctx, ox, devices, wires)
+            _place_base(ox, "plan", show_rooms=True, caption=caption)
             leg3_raw: list[dict] = [{"kind": "block", "block": "SCX_SMART_BOX", "scale": 1.05, "label": "智能机箱（预留网线）"}]
             if ctx.weak_box:
                 leg3_raw.append({"kind": "block", "block": "SCX_WEAK_BOX", "scale": 1.65, "label": "弱电箱（引CAT6入机箱）"})
@@ -2222,7 +2950,7 @@ def main() -> None:
             if any(str(a.get("kind", "")).lower() == "ipad" and a.get("show_on_p003", True) for a in ctx.raw.get("aux_220v_devices", [])):
                 leg3_raw.append({"kind": "block", "block": "SCX_IPAD_WALL", "scale": 1.85, "label": "iPad上墙（预留220V强电）"})
             leg3_raw.extend([
-                {"kind": "wire", "layer": "SCX-布线-DALI通讯线", "color": 170, "ltype": "RVVSP2X1_5_LONG", "ltscale": 0.20, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "label": "Dali通讯线 RVVP 2*0.75"},
+                {"kind": "wire", "layer": "SCX-布线-DALI通讯线", "color": 170, "ltype": "RVVSP2X1_5_LONG", "ltscale": 0.20, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "label": "Dali通讯主线 RVVSP 2*1.5"},
                 {"kind": "wire", "layer": "SCX-布线-KNX通讯线", "color": 100, "ltype": "KNX_LINE", "ltscale": 1.00, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "label": "KNX通讯线 EIB四芯屏蔽"},
             ])
             if ctx.weak_box:
@@ -2234,7 +2962,7 @@ def main() -> None:
             for li, item in enumerate(leg3_raw):
                 item["y"] = round(16000.0 - li * l3_step, 1)
                 leg3.append(item)
-            b.draw_left_legend(ox, 0.0, leg3, icon_cx=1450.0, text_x=2200.0, text_h=200.0)
+            legend(ox, 0.0, leg3, icon_cx=1450.0, text_x=2200.0, text_h=200.0)
             if ctx.raw.get("p003_note"):
                 b.add_mtext("SCX-图例与文字", ox + 880.0, 1450.0, str(ctx.raw["p003_note"]), height=160.0, width=5400.0, attach=1, color=7)
             for wp in routes["p3_cat6"]:
@@ -2247,14 +2975,14 @@ def main() -> None:
                 b.place_block("SCX_SMART_BOX", *ctx.pt(ox, *ctx.smart_box), sx=0.88, rot=ctx.smart_rot, layer="SCX-设备-智能点位")
                 if ctx.weak_box:
                     b.place_block("SCX_WEAK_BOX", *ctx.pt(ox, *ctx.weak_box), sx=0.88, rot=ctx.weak_rot, layer="SCX-设备-智能点位")
-                for kpt in ctx.ac_hatches.values():
-                    b.place_block("SCX_AC_HATCH", *ctx.pt(ox, *kpt), sx=0.95, layer="SCX-设备-智能点位")
+                _draw_hatches(ctx, b, ox, caption)
                 for p in ctx.raw.get("panels", []):
                     b.place_block(panel_block_name(p.get("keys", 8)), *ctx.pt(ox, *p["pt"]), sx=2.0, rot=float(p.get("rot", 0.0)), layer="SCX-设备-智能点位")
                 for s in ctx.raw.get("sensors", []):
                     sx_p, sy_p = ctx.pt(ox, *s["pt"])
                     b.place_block("SCX_PRESENCE_SENSOR", sx_p, sy_p, sx=0.95, layer="SCX-设备-智能点位", color=252)
-                    b.add_mtext("SCX-图例与文字", sx_p, sy_p - 230.0, "人在传感器", height=115.0, attach=2, color=1)
+                    pos = caption(sx_p, sy_p, "人在传感器", 115., 230.)
+                    b.add_mtext("SCX-图例与文字", *pos, "人在传感器", height=115.0, attach=2, color=1)
                 for c in ctx.raw.get("curtains", []):
                     blk = "SCX_OPEN_CURTAIN_MOTOR" if c.get("kind", "open") == "open" else "SCX_ROLLER_MOTOR"
                     b.place_block(blk, *ctx.pt(ox, *c["pt"]), sx=1.05, rot=float(c.get("rot", 0.0)), layer="SCX-设备-智能点位")
@@ -2281,7 +3009,7 @@ def main() -> None:
             ]
             if routes.get("p4_aux_220v"):
                 leg4.append({"kind": "wire", "layer": "SCX-布线-照明电源2.5", "color": 200, "ltype": "Continuous", "ltscale": 0.30, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 2050.0, "label": "设备预留220V强电线 BV 2*2.5"})
-            b.draw_left_legend(ox, 0.0, leg4, icon_cx=1450.0, text_x=2200.0, text_h=205.0)
+            legend(ox, 0.0, leg4, icon_cx=1450.0, text_x=2200.0, text_h=205.0)
             if ctx.raw.get("p004_note"):
                 b.add_mtext("SCX-图例与文字", ox + 880.0, 1300.0, str(ctx.raw["p004_note"]), height=165.0, width=5400.0, attach=1, color=7)
             b.add_lwpoly("SCX-布线-照明电源2.5", ctx.pts(ox, routes["p4_bvr4"]), color=1, ltype="BVR2X4_LINE", ltscale=1.6, const_width=22.0)
@@ -2292,8 +3020,7 @@ def main() -> None:
             if not ctx.keep_orig_icons:
                 b.place_block("SCX_POWER_BOX", *ctx.pt(ox, *ctx.power_box), sx=0.95, rot=ctx.power_rot, layer="SCX-设备-智能点位")
                 b.place_block("SCX_SMART_BOX", *ctx.pt(ox, *ctx.smart_box), sx=0.88, rot=ctx.smart_rot, layer="SCX-设备-智能点位")
-                for kpt in ctx.ac_hatches.values():
-                    b.place_block("SCX_AC_HATCH", *ctx.pt(ox, *kpt), sx=0.95, layer="SCX-设备-智能点位")
+                _draw_hatches(ctx, b, ox, _hatch_captions(ctx, ox, sno, routes))
                 for aux in ctx.raw.get("aux_220v_devices", []):
                     ax_p, ay_p = ctx.pt(ox, *aux["pt"])
                     if str(aux.get("kind", "ipad")).lower() == "ipad":
@@ -2315,15 +3042,14 @@ def main() -> None:
                 leg5.append({"kind": "block", "block": "SCX_MAG_GRILLE", "scale": 1.25, "rot": math.pi / 2, "y": 4300.0, "label": f"磁吸格栅灯（{len(ctx.raw['grilles'])}只）"})
             leg5.extend([
                 {"kind": "wire", "layer": "SCX-布线-照明电源1.5", "color": 30, "ltype": "BV2X1.5_LINE", "ltscale": 1.00, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 2900.0, "label": "照明电源零火线 BV 2*1.5"},
-                {"kind": "wire", "layer": "SCX-布线-DALI通讯线", "color": 170, "ltype": "RVVSP2X1_5_LONG", "ltscale": 0.10, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 1700.0, "label": "Dali通讯线 RVVP 2*0.75"},
+                {"kind": "wire", "layer": "SCX-布线-DALI通讯线", "color": 170, "ltype": ctx.branch_linetype, "ltscale": 0.10, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 1700.0, "label": "Dali通讯线 RVVP 2*0.75"},
             ])
-            b.draw_left_legend(ox, 0.0, leg5, icon_cx=1450.0, text_x=2200.0, text_h=205.0)
+            legend(ox, 0.0, leg5, icon_cx=1450.0, text_x=2200.0, text_h=205.0)
             for _, op, bp in routes["p5_pairs"]:
                 b.add_lwpoly("SCX-布线-照明电源1.5", ctx.pts(ox, op), color=30, ltype="BV2X1.5_LINE", ltscale=1.00, const_width=20.0)
-                b.add_lwpoly("SCX-布线-DALI通讯线", ctx.pts(ox, bp), color=170, ltype="RVVSP2X1_5_LONG", ltscale=0.10, const_width=20.0)
+                b.add_lwpoly("SCX-布线-DALI通讯线", ctx.pts(ox, bp), color=170, ltype=ctx.branch_linetype, ltscale=0.10, const_width=20.0)
             if not ctx.keep_orig_icons:
-                for kpt in ctx.ac_hatches.values():
-                    b.place_block("SCX_AC_HATCH", *ctx.pt(ox, *kpt), sx=0.95, layer="SCX-设备-智能点位")
+                _draw_hatches(ctx, b, ox, _hatch_captions(ctx, ox, sno, routes))
                 for sp in ctx.raw.get("spots_75", []):
                     b.place_block("SCX_SPOT_75", *ctx.pt(ox, *sp), sx=1.0, layer="SCX-设备-智能点位")
                 for sp in ctx.raw.get("spots_55", []):
@@ -2334,18 +3060,8 @@ def main() -> None:
             b.draw_sheet_frame(ox, 0.0, ctx.project_name, title, sno, ctx.draw_date, ctx.designer, ctx.reviewer)
             _place_base(ox, "ceil", show_rooms=False)
             p6_meta = routes.get("p6_loop_meta", {})
-            has_rgbw5 = any(int(m.get("cores", 3)) >= 5 for m in p6_meta.values())
-            leg6 = [{"kind": "block", "block": "SCX_AC_HATCH", "scale": 1.65, "y": 7050.0 if has_rgbw5 else 5850.0, "label": f"空调检修口（{k_range} 驱动位）"}]
-            if ctx.raw.get("chandeliers"):
-                ch_tag = "DR开闭" if int(ctx.raw.get("system_diagram", {}).get("dr_relay_count", 1)) > 0 else "面板控"
-                leg6.append({"kind": "block", "block": "SCX_CHANDELIER", "scale": 1.05, "y": 5700.0 if has_rgbw5 else 4450.0, "label": f"普通开闭灯（{len(ctx.raw['chandeliers'])}盏，{ch_tag}）"})
-            leg6.extend([
-                {"kind": "wire", "layer": "SCX-灯带-吊顶与木作", "color": 1, "ltype": "LED_LINE", "ltscale": 1.60, "width": 0.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 4350.0 if has_rgbw5 else 3100.0, "label": "高位/中位/低位灯带 LED"},
-                {"kind": "wire", "layer": "SCX-布线-灯带回路线", "color": 140, "ltype": "Continuous", "ltscale": 0.30, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 3150.0 if has_rgbw5 else 1900.0, "label": "双色温灯带三芯线 RVV 3*0.75"},
-            ])
-            if has_rgbw5:
-                leg6.append({"kind": "wire", "layer": "SCX-布线-灯带回路线", "color": 200, "ltype": "Continuous", "ltscale": 0.30, "width": 24.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 1950.0, "label": "RGBW彩光五芯线 RVV 5*1.0"})
-            b.draw_left_legend(ox, 0.0, leg6, icon_cx=1450.0, text_x=2200.0, text_h=195.0 if has_rgbw5 else 205.0)
+            leg6, has_rgbw5 = p006_legend(ctx, p6_meta, k_range)
+            legend(ox, 0.0, leg6, icon_cx=1450.0, text_x=2200.0, text_h=195.0 if has_rgbw5 else 205.0)
             if ctx.raw.get("p006_note"):
                 b.add_mtext("SCX-图例与文字", ox + 880.0, 1250.0, str(ctx.raw["p006_note"]), height=160.0, width=5400.0, attach=1, color=7)
             for lnm, dot_pt, lp in routes["p6_loops"]:
@@ -2376,8 +3092,7 @@ def main() -> None:
                 for ch in ctx.raw.get("chandeliers", []):
                     cpt, _ = _parse_chandelier(ch)
                     b.place_block("SCX_CHANDELIER", *ctx.pt(ox, *cpt), sx=1.0, layer="SCX-设备-智能点位")
-                for kpt in ctx.ac_hatches.values():
-                    b.place_block("SCX_AC_HATCH", *ctx.pt(ox, *kpt), sx=0.95, layer="SCX-设备-智能点位")
+                _draw_hatches(ctx, b, ox, _hatch_captions(ctx, ox, sno, routes))
         elif sno == "P007":
             b.draw_sheet_frame(ox, 0.0, ctx.project_name, title, sno, ctx.draw_date, ctx.designer, ctx.reviewer)
             _place_base(ox, "plan", show_rooms=True)
@@ -2389,7 +3104,7 @@ def main() -> None:
                 leg7.append({"kind": "wire", "layer": "SCX-布线-灯带回路线", "color": 140, "ltype": "Continuous", "ltscale": 0.30, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 3100.0, "label": "木作/低位灯带回路线 RVV 3*0.75"})
             else:
                 leg7.append({"kind": "wire", "layer": "SCX-灯带-吊顶与木作", "color": 1, "ltype": "LED_LINE", "ltscale": 1.60, "width": 0.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 3550.0, "label": w_led_lbl})
-            b.draw_left_legend(ox, 0.0, leg7, icon_cx=1450.0, text_x=2200.0, text_h=205.0)
+            legend(ox, 0.0, leg7, icon_cx=1450.0, text_x=2200.0, text_h=205.0)
             p7_note = str(ctx.raw.get("p007_note", "注：木作及低位灯带预留220V照明电源及Dali信号线，驱动置于就近检修口"))
             b.add_mtext("SCX-图例与文字", ox + 880.0, 2250.0, p7_note, height=185.0, width=5400.0, attach=1, color=7)
             for _, dot_pt, lp in routes.get("p7_loops", []):
@@ -2399,8 +3114,7 @@ def main() -> None:
                 q1, q2 = ctx.pt(ox, *st["p1"]), ctx.pt(ox, *st["p2"])
                 b.add_line("SCX-灯带-吊顶与木作", q1[0], q1[1], q2[0], q2[1], color=1, ltype="LED_LINE", ltscale=1.1)
             if routes.get("p7_loops") and not ctx.keep_orig_icons:
-                for kpt in ctx.ac_hatches.values():
-                    b.place_block("SCX_AC_HATCH", *ctx.pt(ox, *kpt), sx=0.95, layer="SCX-设备-智能点位")
+                _draw_hatches(ctx, b, ox, _hatch_captions(ctx, ox, sno, routes))
         elif sno == "P008":
             b.draw_sheet_frame(ox, 0.0, ctx.project_name, title, sno, ctx.draw_date, ctx.designer, ctx.reviewer)
             # #04: Crisp grey ceiling base so yellow positioning dimensions (ACI 44) pop cleanly!
@@ -2419,7 +3133,7 @@ def main() -> None:
                         item["rot"] = math.pi / 2
                     leg8.append(item)
                     y_cur -= 1200.0
-            b.draw_left_legend(ox, 0.0, leg8, icon_cx=1450.0, text_x=2200.0, text_h=205.0)
+            legend(ox, 0.0, leg8, icon_cx=1450.0, text_x=2200.0, text_h=205.0)
             if not ctx.keep_orig_icons:
                 for sp in ctx.raw.get("spots_75", []):
                     b.place_block("SCX_SPOT_75", *ctx.pt(ox, *sp), sx=1.05, layer="SCX-设备-智能点位")
@@ -2430,35 +3144,15 @@ def main() -> None:
                 for ch in ctx.raw.get("chandeliers", []):
                     cpt, _ = _parse_chandelier(ch)
                     b.place_block("SCX_CHANDELIER", *ctx.pt(ox, *cpt), sx=1.05, layer="SCX-设备-智能点位")
-            draw_p008_auto_dims(b, ox, ctx)
+            draw_p008_auto_dims(b, ox, ctx, p008_dims)
         elif sno == ctx.net_sheet_no:
             # #15: Dedicated Network & Security Weak-Current Cabling Sheet (3-side balanced CAT6 + PoE/Wireless + Red Circles!)
             b.draw_sheet_frame(ox, 0.0, ctx.project_name, title, sno, ctx.draw_date, ctx.designer, ctx.reviewer)
-            _place_base(ox, "plan", show_rooms=True)
+            caption = _device_captions(ctx, ox, _network_devices(ctx), routes.get("p9_cat6", []), network=True)
+            _place_base(ox, "plan", show_rooms=True, caption=caption)
             net_cfg = ctx.network_cfg
-            n_ap = len(net_cfg.get("aps", []))
-            n_poe = len(net_cfg.get("poe_cameras", []))
-            n_wcam = len(net_cfg.get("wireless_cameras", []))
-            leg_net = []
-            if ctx.weak_box:
-                leg_net.append({"kind": "block", "block": "SCX_WEAK_BOX", "scale": 1.65, "y": 9800.0, "label": "弱电机柜（路由器/PoE交换机）"})
-            if net_cfg.get("include_smart_box", True):
-                leg_net.append({"kind": "block", "block": "SCX_SMART_BOX", "scale": 1.05, "y": 8400.0, "label": "智能机箱（接入1路CAT6）"})
-            hl_parts = []
-            if n_ap: hl_parts.append(f"AP×{n_ap}")
-            if n_poe: hl_parts.append(f"PoE×{n_poe}")
-            if n_wcam: hl_parts.append(f"无线×{n_wcam}")
-            hl_summary = " / ".join(hl_parts) or "网络监控"
-            leg_net.extend([
-                {"kind": "wire", "layer": "SCX-布线-DALI通讯线", "color": 150, "ltype": "CAT6_LINE", "ltscale": 1.60, "width": 20.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 6800.0, "label": f"CAT6 六类网线（共{len(routes.get('p9_cat6', []))}路一对一放射）"},
-                {"kind": "wire", "layer": "SCX-灯带-吊顶与木作", "color": 1, "ltype": "Continuous", "ltscale": 1.00, "width": 16.0, "line_x1": 850.0, "line_x2": 2050.0, "y": 5400.0, "label": f"网络/监控高亮圈（{hl_summary}）"},
-            ])
-            b.draw_left_legend(ox, 0.0, leg_net, icon_cx=1450.0, text_x=2200.0, text_h=200.0)
-            p9_note = (
-                "注：吸顶AP与室外PoE监控由弱电机柜一对一拉CAT6六类网线；室内无线监控仅预留220V电源，不拉网线。"
-                if n_wcam > 0
-                else "注：吸顶AP（近空调检修口）与室外PoE监控/门铃均由弱电机柜一对一放射敷设CAT6六类网线。"
-            )
+            leg_net, p9_note = network_legend(ctx, routes)
+            legend(ox, 0.0, leg_net, icon_cx=1450.0, text_x=2200.0, text_h=200.0)
             b.add_mtext("SCX-图例与文字", ox + 880.0, 3950.0, p9_note, height=180.0, width=5400.0, attach=1, color=7)
             for _, wp in routes.get("p9_cat6", []):
                 wpts = ctx.pts(ox, wp)
@@ -2474,13 +3168,17 @@ def main() -> None:
                 b.add_circle("SCX-设备-智能点位", px, py, hl_r, color=1)
                 if not ctx.keep_orig_icons:
                     b.add_circle("SCX-设备-智能点位", px, py, 120.0 * ctx.plan_s, color=150)
-                b.add_mtext("SCX-图例与文字", px, py - hl_r - 90.0, ap.get("label", f"吸顶AP{idx+1}"), height=120.0, attach=2, color=1, bold=True)
+                lbl = ap.get("label", f"吸顶AP{idx+1}")
+                pos = caption(px, py, lbl, 120., hl_r + 90.)
+                b.add_mtext("SCX-图例与文字", *pos, lbl, height=120.0, attach=2, color=1, bold=True)
             for idx, cam in enumerate(net_cfg.get("poe_cameras", [])):
                 px, py = ctx.pt(ox, float(cam["pt"][0]), float(cam["pt"][1]))
                 b.add_circle("SCX-设备-智能点位", px, py, hl_r, color=1)
                 if not ctx.keep_orig_icons:
                     b.add_circle("SCX-设备-智能点位", px, py, 120.0 * ctx.plan_s, color=170)
-                b.add_mtext("SCX-图例与文字", px, py - hl_r - 90.0, cam.get("label", f"室外PoE监控{idx+1}"), height=120.0, attach=2, color=1, bold=True)
+                lbl = cam.get("label", f"室外PoE监控{idx+1}")
+                pos = caption(px, py, lbl, 120., hl_r + 90.)
+                b.add_mtext("SCX-图例与文字", *pos, lbl, height=120.0, attach=2, color=1, bold=True)
             for idx, wcam in enumerate(net_cfg.get("wireless_cameras", [])):
                 px, py = ctx.pt(ox, float(wcam["pt"][0]), float(wcam["pt"][1]))
                 b.add_circle("SCX-设备-智能点位", px, py, hl_r, color=1)
@@ -2489,7 +3187,8 @@ def main() -> None:
                 lbl = wcam.get("label", f"室内无线监控{idx+1}")
                 if "220V" not in lbl:
                     lbl = f"{lbl}\\P预留220V电源"
-                b.add_mtext("SCX-图例与文字", px, py - hl_r - 90.0, lbl, height=115.0, attach=2, color=1, bold=True)
+                pos = caption(px, py, lbl, 115., hl_r + 90.)
+                b.add_mtext("SCX-图例与文字", *pos, lbl, height=115.0, attach=2, color=1, bold=True)
         elif sno == ctx.sock_sheet_no:
             b.draw_sheet_frame(ox, 0.0, ctx.project_name, title, sno, ctx.draw_date, ctx.designer, ctx.reviewer)
             _place_base(ox, "plan", show_rooms=True)
@@ -2501,10 +3200,18 @@ def main() -> None:
                     px, py = ctx.pt(ox, *sk["pt"])
                     b.add_mtext("SCX-图例与文字", px, py - 210.0, sk["label"], height=110.0, attach=2, color=1)
 
-    n_queued = len(sess._forms)
+        role = "ceil" if sno in ("P005", "P006", "P008") else "plan"
+        base = built_bases[role] if sno >= "P003" else None
+        page_counts[sno] = require_page(sno, sess._forms[start:], base, len(p008_dims) if sno == "P008" else 0)
+    n_queued = sum(page_counts.values())
     t_fl = time.time()
     print(f"3. Flushing {n_queued} native CAD entities into {work_name} (multi-line staged .lsp)...")
     created = sess.flush(regen=True)
+    actual = server.run_lisp(
+        """(setq _scx_ss (ssget "_X" '((410 . "Model")))) (if _scx_ss (sslength _scx_ss) 0)""",
+        timeout=60, expected_path=sess.work_dwg)
+    if created != n_queued or actual.strip() != str(n_queued):
+        raise RuntimeError(f"A09: model entity count mismatch, expected {page_counts}")
     print(f"   Created {created}/{n_queued} entities cleanly in {time.time() - t_fl:.2f}s!")
 
     # Live Gate 6 (#01): Verify EXTMIN/EXTMAX stay strictly inside expected sheets (blocks 200m base-map drift!)
@@ -2514,40 +3221,23 @@ def main() -> None:
     if not ext_ok and not args.force:
         raise SystemExit(f"Gate 6 FAILED (base map drifted outside sheets!): {ext_msg}")
 
-    if args.no_pdf:
-        print("4. [--no-pdf] Saving editable DWG only (skipping ISO A3 PDF export)...")
-        sess.save_and_export_batch(ctx.out_dwg, [], ctb="acad.ctb")
-        print(f"5. Saved editable DWG -> {ctx.out_dwg} ({ctx.out_dwg.stat().st_size:,} bytes)")
-        return
-
-    pdf_jobs = []
-    for idx, (sno, _) in enumerate(ctx.sheets):
-        ox = idx * SHEET_PITCH_X
-        w = 27131.65 if sno == "P000" else SHEET_W
-        h = 19185.95 if sno == "P000" else SHEET_H
-        pdf_jobs.append((ctx.out_pdf_dir / f"{sno}.pdf", (ox, 0.0, ox + w, h)))
-
-    print("4. Saving editable DWG & batch-exporting all ISO A3 PDFs...")
-    sess.save_and_export_batch(ctx.out_dwg, pdf_jobs, ctb="acad.ctb")
-
-    merged = pymupdf.open()
-    toc = []
-    for idx, (sno, title) in enumerate(ctx.sheets, start=1):
-        sp = ctx.out_pdf_dir / f"{sno}.pdf"
-        if sp.exists():
-            src = pymupdf.open(sp)
-            merged.insert_pdf(src)
-            src.close()
-            toc.append([1, f"{sno} {title}", idx])
-    merged.set_toc(toc)
-    ctx.out_merged_pdf.unlink(missing_ok=True)
-    merged.save(str(ctx.out_merged_pdf), deflate=True, garbage=3)
-    merged.close()
-    print(f"5. Merged PDF -> {ctx.out_merged_pdf} ({ctx.out_merged_pdf.stat().st_size:,} bytes)")
-
-    qa_pngs = render_qa_from_pdf_dir(ctx.out_pdf_dir, ctx.out_qa_dir, dpi=180)
-    print(f"6. Auto-rendered {len(qa_pngs)} visual QA PNGs -> {ctx.out_qa_dir} (MANDATORY visual inspection before delivery!)")
+    jobs = []
+    titles = []
+    if not args.no_pdf:
+        for idx, (sno, title) in enumerate(ctx.sheets):
+            ox = idx * SHEET_PITCH_X
+            w, h = (27131.65, 19185.95) if sno == "P000" else (SHEET_W, SHEET_H)
+            jobs.append((ctx.out_pdf_dir / f"{sno}.pdf", (ox, 0.0, ox+w, h)))
+            titles.append(f"{sno} {title}")
+    sess.save_and_export_batch(ctx.out_dwg, jobs, owner=ctx.owner, fingerprint=ctx.fingerprint,
+                               merged_pdf=ctx.out_merged_pdf if jobs else None, titles=titles,
+                               qa_dir=ctx.out_qa_dir, network_page=ctx.net_sheet_no)
+    print(f"Verified delivery: {ctx.out_dwg}, {len(jobs)} PDFs. Review the current QA images.")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, OSError) as exc:
+        print(f"SCX preflight failed: {exc}", file=sys.stderr)
+        sys.exit(2)

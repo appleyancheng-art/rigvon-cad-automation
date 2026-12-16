@@ -21,3 +21,7 @@ archive/xuyuehua/templates/rigvon_clean_tpl.dwg
 tests/test_saved*.dwg
 tests/test_base.dxf
 autocad-mac-mcp/.git_upstream_backup/
+
+# Local final DWG/PDF deliveries (both agents)
+/项目输出/
+/templates/.scx-promotion.json

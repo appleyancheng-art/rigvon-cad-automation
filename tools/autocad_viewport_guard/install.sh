@@ -13,11 +13,16 @@ LOG_FILE="$HOME/Library/Logs/rigvon-autocad-viewport-guard.log"
 
 mkdir -p "$INSTALL_DIR" "$PLIST_DIR" "$HOME/Library/Logs"
 
-# Stop existing instance if running
-launchctl bootout "gui/$(id -u)/${BUNDLE_ID}" >/dev/null 2>&1 || true
-pkill -x "$EXE_NAME" >/dev/null 2>&1 || true
-sleep 0.3
-
+# Stage and verify everything while the previous service is still available.
+umask 077
+LIVE="$APP_BUNDLE"
+PLIST="$LAUNCH_PLIST"
+STAGE="$(mktemp -d "$INSTALL_DIR/.viewport.XXXXXXXX")"
+APP_BUNDLE="$STAGE/$APP_NAME.app"
+LAUNCH_PLIST="$STAGE/$BUNDLE_ID.plist"
+DOMAIN="gui/$(id -u)"
+SERVICE="$DOMAIN/$BUNDLE_ID"
+[[ ! -L "$LIVE" && ! -L "$PLIST" && ! -L "$LOG_FILE" ]] || exit 1
 # Build .app bundle cleanly
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
@@ -70,7 +75,7 @@ cat > "$LAUNCH_PLIST" <<EOF
     <string>${BUNDLE_ID}</string>
     <key>ProgramArguments</key>
     <array>
-        <string>${APP_BUNDLE}/Contents/MacOS/${EXE_NAME}</string>
+        <string>${LIVE}/Contents/MacOS/${EXE_NAME}</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -89,10 +94,72 @@ cat > "$LAUNCH_PLIST" <<EOF
 </plist>
 EOF
 
-: > "$LOG_FILE"
-launchctl bootstrap "gui/$(id -u)" "$LAUNCH_PLIST"
-sleep 1.5
-echo "Installed app: $APP_BUNDLE"
-echo "Installed & started LaunchAgent: $LAUNCH_PLIST"
-pgrep -fl "$EXE_NAME" || true
-cat "$LOG_FILE" || true
+plutil -lint "$LAUNCH_PLIST" "$APP_BUNDLE/Contents/Info.plist"
+codesign --verify --deep --strict "$APP_BUNDLE"
+[[ "$("$APP_BUNDLE/Contents/MacOS/$EXE_NAME" --self-test)" == viewport-guard-ok ]]
+if [[ -e "$HOME/.acmcp/agent.lock" ]]; then
+  echo "CAD session active. Installer stopped before switching." >&2
+  exit 1
+fi
+was_loaded=0
+had_app=0
+had_plist=0
+launchctl print "$SERVICE" >/dev/null 2>&1 && was_loaded=1
+[[ ! -e "$LIVE" ]] || had_app=1
+[[ ! -e "$PLIST" ]] || had_plist=1
+if (( was_loaded && !had_plist )); then
+  echo "Cannot recover the active service without its plist." >&2
+  exit 1
+fi
+wait_for_service() {
+  local want="$1" attempt state
+  for ((attempt=0; attempt<30; attempt++)); do
+    if state="$(launchctl print "$SERVICE" 2>/dev/null)"; then
+      if [[ "$want" == running ]] && grep -Eq '^[[:space:]]*state = running[[:space:]]*$' <<< "$state"; then
+        return 0
+      fi
+    elif [[ "$want" == absent ]]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "Service did not reach $want in time" >&2
+  return 1
+}
+switch_started=0
+rollback() {
+  local status=$?
+  trap - EXIT
+  set +e
+  if (( switch_started )) && launchctl print "$SERVICE" >/dev/null 2>&1; then
+    launchctl bootout "$SERVICE" >/dev/null 2>&1
+    wait_for_service absent || { echo "Stop failed. Backups in $STAGE" >&2; exit "$status"; }
+  fi
+  if [[ -d "$STAGE/previous.app" ]] || (( !had_app )); then
+    if [[ -e "$LIVE" ]]; then mv "$LIVE" "$STAGE/failed.app"; fi
+    if (( had_app )); then mv "$STAGE/previous.app" "$LIVE"; fi
+  fi
+  if [[ -f "$STAGE/previous.plist" ]] || (( !had_plist )); then
+    if [[ -e "$PLIST" ]]; then mv "$PLIST" "$STAGE/failed.plist"; fi
+    if (( had_plist )); then mv "$STAGE/previous.plist" "$PLIST"; fi
+  fi
+  if (( was_loaded )) && ! launchctl print "$SERVICE" >/dev/null 2>&1; then
+    (launchctl bootstrap "$DOMAIN" "$PLIST" && wait_for_service running) || echo "Previous service needs manual recovery" >&2
+  fi
+  echo "Switch failed. Inspect recovery files in $STAGE" >&2
+  exit "$status"
+}
+trap rollback EXIT
+if (( was_loaded )); then
+  launchctl bootout "$SERVICE"
+  wait_for_service absent
+fi
+switch_started=1
+if (( had_app )); then mv "$LIVE" "$STAGE/previous.app"; fi
+if (( had_plist )); then mv "$PLIST" "$STAGE/previous.plist"; fi
+mv "$APP_BUNDLE" "$LIVE"
+mv "$LAUNCH_PLIST" "$PLIST"
+launchctl bootstrap "$DOMAIN" "$PLIST"
+wait_for_service running
+trap - EXIT
+echo "Installed and verified $LIVE. Backups in $STAGE"

@@ -4,8 +4,10 @@
       "command": "uv",
       "args": [
         "run",
+        "--python",
+        ">=3.11",
         "--script",
-        "/ABSOLUTE/PATH/TO/rigvon-cad-automation/autocad-mac-mcp/server.py"
+        "<REPO_DIR>/autocad-mac-mcp/server.py"
       ],
       "env": {
         "ACMCP_BUNDLE_ID": "com.autodesk.AutoCAD2026"

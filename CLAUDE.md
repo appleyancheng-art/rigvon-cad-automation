@@ -1,6 +1,6 @@
 # 睿光智能 CAD 施工对接图自动化（内部分发生产版 v3.3.4）
 
-> **更新日期**：`2026-12-15` ｜ **分发仓库**：`https://github.com/appleyancheng-art/rigvon-cad-automation`
+> **更新日期**：`2026-12-16` ｜ **分发仓库**：`https://github.com/appleyancheng-art/rigvon-cad-automation`
 
 本仓库是给同事电脑及所有 AI 编程助手（**Codex / Antigravity / Claude Code / Cursor / 豆包 / Trae**）直接安装的**纯净生产分发版**。
 
@@ -25,13 +25,14 @@
 
 ## 一、最高优先级出图红线（严禁违背）
 
-1. **必须先核对云端版本再读 Skill 与图鉴**：画任何图纸前，先执行 `./setup.sh --check-update` 确保为最新版本，再读取 `skill/rigvon-cad-drawing/SKILL.md`、`skill/rigvon-cad-drawing/references/drawing-rules.md` 与 `skill/rigvon-cad-drawing/references/scx_symbol_catalog.png`（49 个内置标准图块含 1/2/3/4/6/8 键正方形面板与 ABB/HDL/中虹/惠风K19/Thinka 导轨模块 + 8 种线型图鉴）。
-2. **严禁手搓画图、严禁绕过引擎用 `ezdxf` / `AcCoreConsole` 重绘母版块；缺省图标先询问后自绘并同步云端**：严禁在空白图或客户原图里手画图框、图例、标题栏或已内置母版块！必须走内置 49 块母版 `templates/rigvon_scx_standard.dwg` 与统一引擎 `engine/scx_project_runner.py`。若方案出现图块库暂未收录的新产品/新模块图标，须先询问用户是否需要按沈晨笑标准版矢量风格现场自绘；经确认后写入 `engine/scx_custom_symbols.py` 并运行 `scripts/bake_scx_template_v3.py` 永久烘焙入母版与图鉴，**项目收尾时将新增通用图块（严禁含客户文件）同步回云端 GitHub 仓库**，方便全团队下次自动拉取复用。
-3. **强制流水线（云端查新 + 面板 0mm 贴墙 + 窗帘贴墙角 + 直线灯带端点硬吸附 + 内置 `<1s` 零交叉自动布线 + 六门禁硬质检）**：
+1. **必须先核对云端版本再读 Skill 与图鉴**：画任何图纸前，先执行 `./setup.sh --check-update` 确保为最新版本，再读取 `skill/rigvon-cad-drawing/SKILL.md`、`skill/rigvon-cad-drawing/references/drawing-rules.md` 与 `skill/rigvon-cad-drawing/references/scx_symbol_catalog.png`（49 个内置标准图块含 1/2/3/4/6/8 键正方形面板与 ABB/HDL/中虹/惠风K19/Thinka 导轨模块及线型图鉴）。
+2. **严禁手搓画图、严禁绕过引擎用 `ezdxf` / `AcCoreConsole` 重绘母版块；缺省图标须先征得同意再自绘**：严禁在空白图或客户原图里手画图框、图例、标题栏或已内置母版块！必须走内置 49 块母版 `templates/rigvon_scx_standard.dwg` 与统一引擎 `engine/scx_project_runner.py`。若方案出现图块库暂未收录的新产品/新模块图标，须先询问用户是否需要按沈晨笑标准版矢量风格现场自绘；经确认后写入 `engine/scx_custom_symbols.py` 并更新图块清单。`scripts/bake_scx_template_v3.py --dry-run` 仅离线检查。须确认单写者空闲并持锁，用 `--stage` 在隔离副本生成候选，单独审核并获准后方可用 `--promote` 更新母版与图鉴。项目收尾先用 `git status` 核对文件范围，排除客户图纸、项目配置和输出。**只读克隆请生成仅含通用图块变更的脱敏补丁或 PR，交管理员审核合入研发源仓，再由管理员统一发布。禁止直接推送公开仓。**
+3. **强制流水线（云端查新 + 面板 0mm 贴墙 + 窗帘贴墙角 + 直线灯带端点硬吸附 + 自动布线 + 五项离线检查 + 实机 Gate 6）**：
+   - 调用 AutoCAD 前，向用户确认另一端没有 CAD 任务，并核对独占锁 `~/.acmcp/agent.lock`。不得在他人任务或未保存的工作图中试运行。
    - 第 0 步：`bash ./setup.sh --check-update` 自动核对云端版本，有新版先原地同步再重读规范；
    - 第 1 步：`engine/extract_orig_dwg.py --inspect` 勘察客户原始 `.dwg` 的平面/天花区域；
    - 第 2 步：`engine/extract_orig_dwg.py --extract` 提取 `0.05mm` 极细灰阶底图（导出 `wall_segments`，支持 `--crop-walls`、`--exclude-layers`、`--keep-orig-icons`）、带标尺网格图及含 `other_objects`（`IMAGE/OLE2FRAME`）的 `<name>_candidates.json`；
-   - 第 3 步：参照 `examples/project_spec.example.json` 填写 `project_spec.json`（所有壁装智能面板须标明 `wall_x`/`wall_y` + `wall_side` 或 `snap_to_wall: true` 实现 **0.0 mm 紧贴墙面**；窗帘电机必须紧凑贴窗帘盒左/右端墙角；直线灯带自动强制端头接线且防共线压红线；**`routes` 留空 `{}`** 直接交给 `engine/scx_auto_router.py` 非均匀精确网格自动求解零交叉零波折布线，支持 P007 木作回路与 P009 网络监控专页）；
-   - 第 4 步：运行 `engine/scx_project_runner.py --spec <json> --preview-only`，**五门禁硬质检（交叉含单线 180° 自重叠 / 压设备 / 端点缝隙 / 100% 覆盖 / 电箱不重叠不超框）全为 `0 / 0 / 0 / 0 / 0` 且末端波折为 `0`**；
+   - 第 3 步：参照 `examples/project_spec.example.json` 填写 `project_spec.json`（所有壁装智能面板须标明 `wall_x`/`wall_y` + `wall_side` 或 `snap_to_wall: true` 实现 **0.0 mm 紧贴墙面**；窗帘电机必须紧凑贴窗帘盒左/右端墙角；直线灯带自动强制端头接线且防共线压红线；**`routes` 留空 `{}`** 直接交给 `engine/scx_auto_router.py` 非均匀精确网格自动求解布线路径，支持 P007 木作回路与 P009 网络监控专页）；
+   - 第 4 步：运行 `engine/scx_project_runner.py --spec <json> --preview-only`，逐项核对离线五门禁结果。出现 `F04 DIAGNOSTIC ONLY` 或无 `preview.sha256` 时只可排查。末端波折及 P003 跨系统交叉属于告警，须另行复核。P008 显示 `NOT_EVALUATED` 表示未评估，补齐底图资料并复核后才能进入实机出图；
    - 第 5 步：运行 `engine/scx_project_runner.py --spec <json>`（可按需加 `--no-pdf` 或 `--keep-orig-icons`）多行 staged `.lsp` 极速写盘并通过实机 **Gate 6（`EXTMIN/EXTMAX`）** 后视觉验收交付，成品统一保存为 `<项目名称>KNX智能施工图.dwg`（及按需 `.pdf`）。
 4. **Mac AutoCAD 铁律**：保持 `METALMODE = 1`（严禁设 `0` 造成缩放汉字乱码）；**严禁设置 `BACKGROUNDPLOT` 或 `FILEDIA = 0`**；不要用命令行 `_.-INSERT`。

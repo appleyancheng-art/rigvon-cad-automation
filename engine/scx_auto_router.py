@@ -16,13 +16,16 @@ from __future__ import annotations
 import bisect
 import heapq
 import math
+from collections import Counter
 from typing import Iterable
 
+from scx_validation import paired_tracks, wire_issues
 from scx_builder import (
     _pt_dist_to_rect,
     _seg_intersects_rect,
     _unpack_box,
     find_ortho_crossings,
+    find_terminal_doglegs,
     find_wire_device_overlaps,
     offset_ortho_polyline,
     simplify_ortho_polyline,
@@ -195,6 +198,7 @@ class OrthogonalGridRouter:
         self.ymax = math.ceil((bounds[3] + pad) / step) * step
 
         self.obstacles = obstacles
+        self.fallbacks = Counter()
         # Collect exact coordinates from all obstacle centers & clearance skirts + caller port hints
         ex_x: list[float] = [float(v) for v in exact_xs if self.xmin <= float(v) <= self.xmax]
         ex_y: list[float] = [float(v) for v in exact_ys if self.ymin <= float(v) <= self.ymax]
@@ -417,6 +421,9 @@ class OrthogonalGridRouter:
                 if nx_ < 0 or nx_ >= self.nx or ny_ < 0 or ny_ >= self.ny:
                     continue
                 nc = (nx_, ny_)
+                if ((x, y) == sg and not _ok_halfplane(dx, dy, start_side)
+                        or nc == gg and not _ok_halfplane(-dx, -dy, end_side)):
+                    continue
                 if nc != gg and _is_dev_blocked(nc):
                     continue
                 step_mm = abs(self.xs[nx_] - wx) + abs(self.ys[ny_] - wy)
@@ -458,13 +465,31 @@ class OrthogonalGridRouter:
 
         # FAST-PATH (#03): Try direct 2-pt straight or 3-pt clean L-bend FIRST when zero crossings & zero overlaps!
         direct_cands: list[list[tuple[float, float]]] = []
-        if abs(s_in[0] - e_in[0]) < 1.5 or abs(s_in[1] - e_in[1]) < 1.5:
+        if min(abs(s_in[0]-e_in[0]), abs(s_in[1]-e_in[1])) <= 1.:
             direct_cands.append([s_in, e_in])
         else:
             # Respect requested start/end exit directions so parallel fans exit cleanly out of their assigned port side
             hf_order = [True, False] if s_side in ("E", "W", "POINT") else [False, True]
             for hf in hf_order:
                 direct_cands.append(_ortho_l(s_in, e_in, horiz_first=hf))
+            # A small mismatch between opposite ports still needs a real jog.
+            if {s_side, e_side} == {"E", "W"} and abs(s_in[1]-e_in[1]) < 85:
+                mid = (s_out[0]+e_out[0])/2
+                direct_cands.append([s_in, (mid, s_in[1]), (mid, e_in[1]), e_in])
+            elif {s_side, e_side} == {"N", "S"} and abs(s_in[0]-e_in[0]) < 85:
+                mid = (s_out[1]+e_out[1])/2
+                direct_cands.append([s_in, (s_in[0], mid), (e_in[0], mid), e_in])
+
+        def leaves(a, b, side):
+            if not side or side == "POINT":
+                return True
+            dx, dy = b[0]-a[0], b[1]-a[1]
+            if side in ("E", "W"):
+                return abs(dy) <= 1. and (dx if side == "E" else -dx) > 0
+            return abs(dx) <= 1. and (dy if side == "N" else -dy) > 0
+
+        # The point inside a chandelier is its own feed, not an obstacle.
+        obstacles = [o for o in self.obstacles if not (s_side == "POINT" and o[0] == start_name)]
         for dc in direct_cands:
             tr_d = trim_polyline_endpoints(
                 dc,
@@ -475,27 +500,25 @@ class OrthogonalGridRouter:
                 end_center=end_center,
             )
             if len(tr_d) >= 2:
-                # Verify exit side compatibility if caller explicitly constrained start_side/end_side
-                side_ok = True
-                if start_side in ("E", "W") and abs(tr_d[1][1] - tr_d[0][1]) > 1.5:
-                    side_ok = False
-                if start_side in ("N", "S") and abs(tr_d[1][0] - tr_d[0][0]) > 1.5:
-                    side_ok = False
-                if end_side in ("E", "W") and abs(tr_d[-1][1] - tr_d[-2][1]) > 1.5:
-                    side_ok = False
-                if end_side in ("N", "S") and abs(tr_d[-1][0] - tr_d[-2][0]) > 1.5:
-                    side_ok = False
+                side_ok = (leaves(tr_d[0], tr_d[1], start_side)
+                           and leaves(tr_d[-1], tr_d[-2], end_side)
+                           and not wire_issues([("DIRECT", tr_d)], 1.))
                 if side_ok and not find_ortho_crossings(ex_list + [("DIRECT", tr_d)]):
-                    if not find_wire_device_overlaps([("DIRECT", tr_d)], self.obstacles, clearance=qa_clear):
+                    if not find_wire_device_overlaps([("DIRECT", tr_d)], obstacles, clearance=qa_clear):
                         if reserve:
                             self.reserve_path(tr_d, halo=0)
                         return tr_d
 
-        ignore = {start_name, end_name}
+        # Approach from outside the assigned face. Ignoring the whole source
+        # and destination lets simplification reverse an explicitly requested port.
+        ignore = {n for n, side in ((start_name, s_side), (end_name, e_side)) if side == "POINT"}
         sg = self.to_grid(*s_out)
         gg = self.to_grid(*e_out)
         grid_path = self._astar(sg, gg, ignore_devs=ignore, avoid_wires_hard=True, start_side=s_side, end_side=e_side)
         if grid_path is None:
+            self.fallbacks["soft_wires"] += 1
+            if self.fallbacks["soft_wires"] == 1:
+                print("[E19] Retrying with soft wire costs. Final clearance checks still apply.")
             grid_path = self._astar(sg, gg, ignore_devs=ignore, avoid_wires_hard=False, start_side=s_side, end_side=e_side)
 
         def _connect_stub(
@@ -542,6 +565,9 @@ class OrthogonalGridRouter:
             tail_rev = _connect_stub(e_in, e_out, world_mid[-1], e_side, is_start=False, body=head + world_mid)
             raw = head + world_mid + list(reversed(tail_rev))
         else:
+            self.fallbacks["elbow"] += 1
+            if self.fallbacks["elbow"] == 1:
+                print(f"[E19] {start_name}->{end_name} grid unavailable, checking fallback elbow")
             raw = [s_in, s_out, (e_out[0], s_out[1]), e_out, e_in]
 
         trimmed = trim_polyline_endpoints(
@@ -552,10 +578,11 @@ class OrthogonalGridRouter:
             start_center=start_center,
             end_center=end_center,
         )
+        original = trimmed
         trimmed = straighten_terminal_jogs(
             trimmed,
             existing_named=ex_list,
-            obstacles=self.obstacles,
+            obstacles=obstacles,
             start_center=start_center,
             start_box=start_box,
             end_center=end_center,
@@ -564,6 +591,10 @@ class OrthogonalGridRouter:
             max_dogleg=95.0,
             clearance=qa_clear,
         )
+        if (len(trimmed) < 2 or not leaves(trimmed[0], trimmed[1], start_side)
+                or not leaves(trimmed[-1], trimmed[-2], end_side)
+                or wire_issues([("FINAL", trimmed)], 1.)):
+            trimmed = original
         if reserve:
             self.reserve_path(trimmed, halo=0)
         return trimmed
@@ -603,6 +634,10 @@ def auto_route_star_planar(
     clearance: float = 65.0,
     pre_reserved: list[list[tuple[float, float]]] | None = None,
     busy_sides: set[str] | None = None,
+    plan_s: float = 1.,
+    target_boxes: dict[str, tuple[float, ...]] | None = None,
+    reserved_width: float = 20.,
+    other_system=(),
 ) -> list[tuple[str, list[tuple[float, float]]]]:
     """Planar azimuth-sorted 1-to-1 parallel star fanout from SmartBox to each K_i hatch (#05)."""
     all_pts = [src_center] + list(targets.values()) + [pt for _, pt, _ in obstacles]
@@ -630,7 +665,7 @@ def auto_route_star_planar(
         ordered = _sort_by_azimuth(src_center, side, items)
         n = len(ordered)
         edge_span = (by + ty - 60.0) if side in ("E", "W") else (lx + rx - 60.0)
-        port_step = max(step + 65.0, 155.0) if n <= 3 else max(75.0, edge_span / max(1, n - 1))
+        port_step = max(24. / plan_s, 155. if n <= 3 else max(75., edge_span / max(1, n - 1)))
         span = min(edge_span, max(0.0, (n - 1) * port_step))
         for i, (k, kpt) in enumerate(ordered):
             off = (-0.5 * span + i * (span / max(1, n - 1))) if n > 1 else 0.0
@@ -645,6 +680,7 @@ def auto_route_star_planar(
         exact_xs=exact_xs, exact_ys=exact_ys,
     )
     existing_named: list[tuple[str, list[tuple[float, float]]]] = []
+    widths = {"PRE_0": reserved_width}
     for idx, rp in enumerate(pre_reserved or []):
         router.reserve_path(rp, halo=0)
         existing_named.append((f"PRE_{idx}", rp))
@@ -653,19 +689,29 @@ def auto_route_star_planar(
     results: list[tuple[str, list[tuple[float, float]]]] = []
     for side, k, kpt, off in side_plans:
         best_path = None
-        best_score = (9999, 1e18)
-        for try_side, try_off in [(side, off)] + [(alt, 0.0) for alt in ("E", "S", "W", "N") if alt != side and alt not in busy]:
+        best_score = (9999, 9999, 1e18)
+        tries = [(side, off)] + [(alt, 0.) for alt in ("E", "S", "W", "N") if alt != side and alt not in busy]
+        for alt in ("E", "S", "W", "N"):
+            if alt not in busy:
+                step_off = max(55., 25. / plan_s)
+                tries.extend((alt, i*step_off) for i in (1, -1, 2, -2))
+        for try_side, try_off in tries:
             cand = router.route(
-                src_name, src_center, src_box, k, kpt, tgt_box,
+                src_name, src_center, src_box, k, kpt, (target_boxes or {}).get(k, tgt_box),
                 start_side=try_side, start_offset=try_off, reserve=False, existing_named=existing_named,
             )
-            xc = len(find_ortho_crossings(existing_named + [(k, cand)]))
+            cand = separate_strokes(k, cand, existing_named, obstacles, plan_s, clearance-15., widths)
+            paths = existing_named + [(k, cand)]
+            xc = len(find_ortho_crossings(paths)) + len(wire_issues(paths, plan_s, widths))
             ov = len(find_wire_device_overlaps([(k, cand)], obstacles, clearance=max(20.0, clearance - 15.0)))
-            sc = (xc + ov, _poly_len(cand))
+            # Cross-system intersections are advisory. Prefer a clear alternative
+            # only after all hard constraints are satisfied.
+            cross = sum(len(find_ortho_crossings([("OTHER", wp), (k, cand)])) for _, wp in other_system)
+            sc = (xc + ov, cross, _poly_len(cand))
             if sc < best_score:
                 best_score = sc
                 best_path = cand
-                if xc == 0 and ov == 0:
+                if xc == 0 and ov == 0 and cross == 0:
                     break
         assert best_path is not None
         router.reserve_path(best_path, halo=1 if len(targets) <= 3 else 0)
@@ -681,6 +727,7 @@ def auto_route_knx_hand_in_hand(
     knx_devs: list[tuple[str, tuple[float, float], tuple[float, ...]]],
     all_obstacles: list[tuple[str, tuple[float, float], tuple[float, ...]]],
     clearance: float = 55.0,
+    plan_s: float = 1.,
 ) -> list[tuple[str, list[tuple[float, float]]]]:
     """Build a 100%-connected, zero-crossing, zero-dogleg hand-in-hand KNX bus via Prim MST + Exact Grid A*."""
     if not knx_devs:
@@ -694,9 +741,10 @@ def auto_route_knx_hand_in_hand(
     edges: list[tuple[str, str, float]] = []
     while rem:
         best_e: tuple[str, str, float] | None = None
-        for u in in_tree:
+        remaining = sorted(rem)
+        for u in sorted(in_tree):
             pu = nodes[u][0]
-            for v in rem:
+            for v in remaining:
                 pv = nodes[v][0]
                 d = abs(pv[0] - pu[0]) + abs(pv[1] - pu[1])
                 if best_e is None or d < best_e[2]:
@@ -706,7 +754,7 @@ def auto_route_knx_hand_in_hand(
         in_tree.add(best_e[1])
         rem.remove(best_e[1])
 
-    edges.sort(key=lambda e: e[2])
+    edges.sort(key=lambda e: (e[2], e[0], e[1]))
     all_pts = [pt for pt, _ in nodes.values()] + [pt for _, pt, _ in all_obstacles]
     ex_xs = [pt[0] for pt, _ in nodes.values()]
     ex_ys = [pt[1] for pt, _ in nodes.values()]
@@ -731,8 +779,8 @@ def auto_route_knx_hand_in_hand(
         pu, bu = nodes[u]
         pv, bv = nodes[v]
         # Build side combinations: natural first, then unused sides on u and v so parallel/shared nodes NEVER cross or dogleg!
-        s_cands: list[str | None] = [None] + [s for s in ("N", "S", "E", "W") if s not in nbr_sides[u]] + list(nbr_sides[u])
-        e_cands: list[str | None] = [None] + [s for s in ("N", "S", "E", "W") if s not in nbr_sides[v]] + list(nbr_sides[v])
+        s_cands: list[str | None] = [None] + [s for s in ("N", "S", "E", "W") if s not in nbr_sides[u]] + sorted(nbr_sides[u])
+        e_cands: list[str | None] = [None] + [s for s in ("N", "S", "E", "W") if s not in nbr_sides[v]] + sorted(nbr_sides[v])
         best_path = None
         best_score = (9999, 9999, 1e18)
         for s_side in s_cands:
@@ -741,7 +789,9 @@ def auto_route_knx_hand_in_hand(
                     u, pu, bu, v, pv, bv, start_side=s_side, end_side=e_side, reserve=False, existing_named=out,
                 )
                 wtag = f"{u}->{v}"
-                xc = len(find_ortho_crossings(out + [(wtag, cand)]))
+                cand = separate_strokes(wtag, cand, out, all_obstacles, plan_s, 40.)
+                paths = out + [(wtag, cand)]
+                xc = len(find_ortho_crossings(paths)) + len(wire_issues(paths, plan_s))
                 ov = len(find_wire_device_overlaps([(wtag, cand)], all_obstacles, clearance=40.0))
                 # Count short doglegs (<85mm) on this wire so zero-dogleg clean side wins!
                 dl = 0
@@ -802,6 +852,7 @@ def _build_serpentine_chain(
     row_tol: float = 280.0,
     swap_xy: bool = False,
     flip_start_l2r: bool = False,
+    offset_dist: float = 75.,
 ) -> list[tuple[float, float]]:
     """Build a strictly monotonic, non-folding serpentine polyline with first-lamp hatch alignment (#08)."""
     if not pts:
@@ -839,9 +890,11 @@ def _build_serpentine_chain(
     rows = smoothed_rows
 
     lx, by, rx, ty = _unpack_box(hatch_box)
-    # Effective half-width of K along transformed X axis (leave 80mm margin for +-75mm dual offset!)
-    k_half_tx = (min(by, ty) - 85.0) if swap_xy else (min(lx, rx) - 85.0)
-    k_half_ty = (min(lx, rx) - 85.0) if swap_xy else (min(by, ty) - 85.0)
+    # Keep both conductors on the hatch even when the plotted width requires
+    # a larger model-space offset on a small-scale plan.
+    margin = abs(offset_dist) + 10.
+    k_half_tx = (min(by, ty) if swap_xy else min(lx, rx)) - margin
+    k_half_ty = (min(lx, rx) if swap_xy else min(by, ty)) - margin
 
     tpoly: list[tuple[float, float]] = [tk]
     cur = tk
@@ -858,7 +911,7 @@ def _build_serpentine_chain(
         first = ordered_row[0]
 
         if r_idx == 0:
-            # #08: If first lamp aligns within K's edge width (leaving room for +-75mm blue offset), exit STRAIGHT without micro-step!
+            # #08: If first lamp aligns within K's edge width (leaving room for the blue offset), exit STRAIGHT without micro-step!
             if k_half_tx > 10.0 and abs(first[0] - tk[0]) <= k_half_tx and abs(first[1] - tk[1]) >= 200.0:
                 tpoly = [(first[0], tk[1]), first]
             elif k_half_ty > 10.0 and abs(first[1] - tk[1]) <= k_half_ty and abs(first[0] - tk[0]) >= 200.0:
@@ -904,10 +957,13 @@ def auto_route_p005_lighting(
     hatch_box: tuple[float, ...],
     fixtures: list[tuple[float, float]],
     offset_dist: float = 75.0,
+    plan_s: float = 1.,
 ) -> list[tuple[str, list[tuple[float, float]], list[tuple[float, float]]]]:
     """Zero-crossing, zero-self-overlap, 100%-coverage dual-track DALI lighting router (#08)."""
     if not fixtures or not ac_hatches:
         return []
+    # 20-unit plotted widths need separation in model coordinates.
+    offset_dist = math.copysign(max(abs(offset_dist), 24. / plan_s), offset_dist)
 
     assign: dict[int, str] = {}
     for idx, (fx, fy) in enumerate(fixtures):
@@ -949,12 +1005,14 @@ def auto_route_p005_lighting(
                         for flip_l2r in (False, True):
                             chain = _build_serpentine_chain(
                                 kpt, spts, exit_dir=sdir, hatch_box=hatch_box,
-                                row_tol=row_tol, swap_xy=swap_xy, flip_start_l2r=flip_l2r,
+                                row_tol=row_tol, swap_xy=swap_xy, flip_start_l2r=flip_l2r, offset_dist=offset_dist,
                             )
                             plen = _poly_len(chain)
                             for off_sign in (1.0, -1.0):
                                 op, bp = _make_dual_pair(chain, kpt, hatch_box, offset_dist=offset_dist * off_sign)
                                 xc = len(find_ortho_crossings(existing_named + [("O_c", op), ("B_c", bp)]))
+                                paths = existing_named + [("O_c", op), ("B_c", bp)]
+                                xc += len(wire_issues(paths, plan_s)) + int(not paired_tracks(op, bp))
                                 sc = (xc, plen)
                                 if sc < best_score:
                                     best_score = sc
@@ -1030,17 +1088,105 @@ def _led_collinear_overlap_len(
     return total
 
 
+def space_cable_text(name, path, peers, devices, targets, plan_s, *, pitch, clearance,
+                     movable_end=None, other=()):
+    """Separate long parallel printed labels, preserving the port face and bend count.
+
+    Only automatic paths are eligible. Network device ports stay fixed. An
+    enclosure port can slide along its original face, never past its corners.
+    Retain the input when no local move clears the overlap safely.
+    """
+    tracks = peers + list(other)
+
+    def crowded(points):
+        for i, (a, b) in enumerate(zip(points, points[1:])):
+            axis = int(abs(a[0]-b[0]) <= 1.)
+            n = 1-axis
+            lo, hi = sorted((a[axis], b[axis]))
+            for peer, line in tracks:
+                for seg, (c, d) in enumerate(zip(line, line[1:])):
+                    if abs(c[n]-d[n]) > 1. or abs(c[n]-a[n])*plan_s >= pitch:
+                        continue
+                    low, high = sorted((c[axis], d[axis]))
+                    if (min(hi, high) - max(lo, low))*plan_s >= 200.:
+                        yield i, n, peer, seg
+
+    def crossings(points):
+        return sum(len(find_ortho_crossings([(name, points), pair])) for pair in other)
+
+    hits = list(crowded(path))
+    for i, n in dict.fromkeys((j, axis) for j, axis, _, _ in hits):
+        edge = 0 if i == 0 else -1 if i == len(path)-2 else None
+        if len(path) < 3 or (edge is not None and edge != movable_end):
+            continue
+        if edge is not None:
+            center, box = next((p, b) for dev, p, b in devices if dev == targets[edge])
+            bounds = _unpack_box(box)
+            normal = 1-n
+            if not any(abs(path[edge][normal]-center[normal]-delta) <= 1. for delta in
+                       (-bounds[normal], bounds[normal+2])):
+                continue
+        for step in (1, -1, 2, -2, 3, -3, 4, -4):
+            trial = list(path)
+            for j in (i, i+1):
+                pt = list(path[j])
+                pt[n] += step * 25. / plan_s
+                trial[j] = tuple(pt)
+            if edge is not None and not (-bounds[n]+16. <= trial[edge][n]-center[n] <= bounds[n+2]-16.):
+                continue
+            if any((path[k][n]-path[k+1][n]) * (trial[k][n]-trial[k+1][n]) <= 0
+                   for k in (i-1, i+1) if 0 <= k < len(path)-1):
+                continue
+            wire = [(name, trial)]
+            if (set(crowded(trial)) < set(hits) and not find_terminal_doglegs(wire)
+                    and not wire_issues(peers + wire, plan_s)
+                    and not find_ortho_crossings(peers + wire)
+                    and crossings(trial) <= crossings(path)
+                    and not find_wire_device_overlaps(wire, devices, clearance=clearance,
+                                                      endpoint_tol=4., targets={name: targets})):
+                return trial
+    return path
+
+
+def separate_strokes(name, path, previous, obstacles, plan_s, clearance, widths=None):
+    """When the grid chose adjacent tracks, move only an internal parallel span."""
+    if not wire_issues(previous + [(name, path)], plan_s, widths):
+        return path
+    for i in range(1, len(path)-2):
+        a, b = path[i:i+2]
+        axis = int(abs(a[0]-b[0]) > 1.)
+        for step in (1, -1, 2, -2):
+            trial = list(path)
+            for j in (i, i+1):
+                pt = list(path[j])
+                pt[axis] += step * 25. / plan_s
+                trial[j] = tuple(pt)
+            if any((path[j][axis]-path[j+1][axis]) * (trial[j][axis]-trial[j+1][axis]) <= 0
+                   for j in (i-1, i+1)):
+                continue
+            all_paths = previous + [(name, trial)]
+            if (not wire_issues(all_paths, plan_s, widths) and not find_ortho_crossings(all_paths)
+                    and not find_wire_device_overlaps([(name, trial)], obstacles, clearance=clearance)):
+                return trial
+    return path
+
+
 def auto_route_p006_loops(
     ac_hatches: dict[str, tuple[float, float]],
     hatch_box: tuple[float, ...],
     loop_starts: list[tuple[str, tuple[float, float], str | None]],
     clearance: float = 40.0,
     strip_lines: list[tuple[tuple[float, float], tuple[float, float]]] | None = None,
+    chandelier_box: tuple[float, ...] | None = None,
+    plan_s: float = 1.,
+    widths: dict[str, float] | None = None,
 ) -> list[tuple[str, tuple[float, float], list[tuple[float, float]]]]:
     """Shortest-first, multi-side port-balanced, zero-dogleg independent loop router for P006 & P007 (#07/#09)."""
     if not loop_starts or not ac_hatches:
         return []
     hatches_obs = [(k, pt, hatch_box) for k, pt in ac_hatches.items()]
+    lamps = [(f"START_{tag}", pt, chandelier_box) for tag, pt, _ in loop_starts
+             if chandelier_box and tag.startswith("CH")]
     all_pts = [sp for _, sp, _ in loop_starts] + list(ac_hatches.values())
     step = 85.0
     lx, by, rx, ty = _unpack_box(hatch_box)
@@ -1077,7 +1223,7 @@ def auto_route_p006_loops(
         ordered = _sort_by_azimuth(kpt, side, items)
         n = len(ordered)
         max_span = (by + ty - 50.0) if side in ("W", "E") else (lx + rx - 50.0)
-        port_step = 75.0 if n <= 4 else max(48.0, max_span / max(1, n - 1))
+        port_step = max(26./plan_s, 75. if n <= 4 else max(48., max_span / max(1, n - 1)))
         span = min(max_span, max(0.0, (n - 1) * port_step))
         for i, (tag, sp) in enumerate(ordered):
             off = (-0.5 * span + i * (span / max(1, n - 1))) if n > 1 else 0.0
@@ -1092,13 +1238,15 @@ def auto_route_p006_loops(
     planned.sort(key=lambda it: it[0])
 
     router = OrthogonalGridRouter(
-        _compute_bounds(all_pts), hatches_obs, step=step, dev_clearance=clearance,
+        _compute_bounds(all_pts), hatches_obs + lamps, step=step, dev_clearance=clearance,
         exact_xs=exact_xs, exact_ys=exact_ys,
     )
 
     results: list[tuple[str, tuple[float, float], list[tuple[float, float]]]] = []
     existing_named: list[tuple[str, list[tuple[float, float]]]] = []
 
+    stroke_widths = {f"{tag}_{kname}": (widths or {}).get(tag, 20.)
+                     for _, kname, _, tag, _, _ in planned}
     for _, kname, side, tag, sp, off in planned:
         kpt = ac_hatches[kname]
         dx, dy = sp[0] - kpt[0], sp[1] - kpt[1]
@@ -1122,8 +1270,12 @@ def auto_route_p006_loops(
                 reserve=False,
                 existing_named=existing_named,
             )
-            xc = len(find_ortho_crossings(existing_named + [(tag, cand)]))
-            ov = len(find_wire_device_overlaps([(tag, cand)], hatches_obs, clearance=12.0))
+            others = [lamp for lamp in lamps if lamp[0] != f"START_{tag}"]
+            key = f"{tag}_{kname}"
+            cand = separate_strokes(key, cand, existing_named, hatches_obs + others, plan_s, 30., stroke_widths)
+            paths = existing_named + [(key, cand)]
+            xc = len(find_ortho_crossings(paths)) + len(wire_issues(paths, plan_s, stroke_widths))
+            ov = len(find_wire_device_overlaps([(tag, cand)], hatches_obs + others, clearance=30.0))
             led_ov = 1 if (strip_lines and _led_collinear_overlap_len(cand, strip_lines) > 35.0) else 0
             sc = (xc + ov, led_ov, _poly_len(cand))
             if sc < best_score:
@@ -1145,6 +1297,7 @@ def auto_route_network_balanced(
     wired_nodes: list[tuple[str, tuple[float, float], tuple[float, ...]]],
     obstacles: list[tuple[str, tuple[float, float], tuple[float, ...]]],
     clearance: float = 50.0,
+    plan_s: float = 1.,
 ) -> list[tuple[str, list[tuple[float, float]]]]:
     """3-side balanced (W / S / E + N fallback) CAT6 star router for Network & Security sheet (#15)."""
     if not wired_nodes:
@@ -1214,7 +1367,9 @@ def auto_route_network_balanced(
                 weak_name, weak_center, weak_box, nid, npt, nbox,
                 start_side=try_side, start_offset=try_off, reserve=False, existing_named=results,
             )
-            xc = len(find_ortho_crossings(results + [(f"CAT6_{nid}", cand)]))
+            cand = separate_strokes(f"CAT6_{nid}", cand, results, obstacles, plan_s, 25.)
+            paths = results + [(f"CAT6_{nid}", cand)]
+            xc = len(find_ortho_crossings(paths)) + len(wire_issues(paths, plan_s))
             ov = len(find_wire_device_overlaps([(f"CAT6_{nid}", cand)], obstacles, clearance=25.0))
             sc = (xc + ov, _poly_len(cand))
             if sc < best_score:

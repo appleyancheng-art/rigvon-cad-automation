@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import os
+import re
+import tempfile
+import contextlib
 import shutil
 import subprocess
 import sys
@@ -27,26 +30,78 @@ def _lsp_str(v: str) -> str:
     return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def entity_kind(form):
+    """Recognize SCX builder output. A successful command may legitimately return nil."""
+    if form.startswith('(command "_.DIMLINEAR" '):
+        return "DIMENSION"
+    if form.startswith(("(entmake ", "(if (and (tblsearch \"BLOCK\" ")):
+        match = re.search(r'\((?:cons 0 |0 \. )"([A-Z0-9]+)"\)', form)
+        if not match:
+            raise ValueError("A09: missing DXF entity type")
+        return match[1]
+    return None
+
+
+def require_page(sno, forms, expected_base=None, dimensions=0):
+    kinds = [entity_kind(f) for f in forms]
+    inserts = [f for f, k in zip(forms, kinds) if k == "INSERT"]
+    def blocks(name):
+        return sum(f'(cons 2 "{name}")' in f for f in inserts)
+    if sno == "P000":
+        frames = sum(k == "LWPOLYLINE" and '(cons 8 "SCX-图框")' in f for k, f in zip(kinds, forms))
+        valid = frames == 2 and blocks("SCX_KNX_LOGO") == blocks("SCX_RIGVON_LOGO") == 1
+    else:
+        valid = blocks("SCX_FRAME_A3") == 1
+    if expected_base:
+        valid = valid and blocks(expected_base) == 1
+    if sno == "P001":
+        valid = valid and blocks("SCX_CABINET_3ROW") == 1
+    if sno == "P002":
+        valid = valid and "LWPOLYLINE" in kinds
+    if not valid or "MTEXT" not in kinds or kinds.count("DIMENSION") != dimensions:
+        raise RuntimeError(f"A10: {sno} missing frame, content or expected dimensions")
+    return sum(k is not None for k in kinds)
+
+
+def _creation_check(kind):
+    return (f'(setq _scx_new (entlast)) '
+            f'(if (not (and _scx_new (not (eq _scx_new _scx_before)) '
+            f'(setq _scx_data (entget _scx_new)) (assoc 5 _scx_data) '
+            f'(= (cdr (assoc 0 _scx_data)) "{kind}"))) (exit))')
+
+
+def checked_forms(forms):
+    lines = ["(setq _flush_c 0)"]
+    previous = None
+    for form in forms:
+        kind = entity_kind(form)
+        if kind:
+            lines += ["(setq _scx_before (entlast))", form, _creation_check(kind),
+                      "(setq _flush_c (1+ _flush_c))"]
+        elif form.startswith('(command "_.DIMTEDIT"'):
+            if previous != "DIMENSION":
+                raise RuntimeError("A09: missing preceding dimension")
+            lines.append(form.replace("(entlast)", "_scx_new"))
+        else:
+            lines.append(form)
+        previous = kind
+    return lines
+
+
 class RigvonCadSession:
     """Manage a clean AutoCAD 2026 drawing session on the zero-defect Rigvon standard template."""
 
-    def __init__(self, work_name: str | None = None, keep_focus: bool = True) -> None:
+    def __init__(self, work_name: str | None = None, keep_focus: bool = True, work_dir: Path | None = None) -> None:
         _get_server()
-        if keep_focus:
-            os.environ["ACMCP_KEEP_FOCUS"] = "1"
-        ts = int(time.time())
-        self.work_dwg = ROOT / "outputs" / (work_name or f"work_{ts}.dwg")
+        base_dir = Path(work_dir or (ROOT / "outputs")).resolve()
+        if work_name and (Path(work_name).name != work_name or work_name in (".", "..")):
+            raise ValueError("A05: work_name must be a filename")
+        self.keep_focus = keep_focus
+        self.work_dwg = base_dir / (work_name or f"work_{os.urandom(12).hex()}.dwg")
         self.work_dwg.parent.mkdir(parents=True, exist_ok=True)
         self._forms: list[str] = []
         self._splines: list[tuple[str, list[tuple[float, float]], int]] = []
-        try:
-            subprocess.Popen(
-                ["caffeinate", "-d", "-i", "-w", str(os.getpid())],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except Exception:
-            pass
+        self.before_publish = None
 
     def open_blank_canvas(
         self,
@@ -57,32 +112,24 @@ class RigvonCadSession:
         ltscale: float = 10.0,
         celtscale: float = 0.3,
     ) -> str:
-        """Copy clean master template to work file (closing any open stale tab first!), clear modelspace, and set title metadata."""
-        try:
-            open_list = server.autocad_drawings()
-            if self.work_dwg.name in open_list:
-                server.autocad_switch_drawing(self.work_dwg.name)
-                server.autocad_file("close")
-                dlg = server.autocad_dialog()
-                if "保存" in dlg:
-                    server.autocad_dialog("不保存")
-        except Exception:
-            pass
-        self.work_dwg.unlink(missing_ok=True)
-        shutil.copy2(template, self.work_dwg)
+        """Copy clean master template to an owned isolated work file, clear modelspace, and set title metadata.
+
+        A04/A05: Never blindly discards unsaved changes or closes an unrelated open drawing.
+        """
+        if server.is_doc_open(self.work_dwg):
+            raise RuntimeError(f"A05: work drawing is already open in AutoCAD: {self.work_dwg}")
+        with template.open("rb") as src, self.work_dwg.open("xb") as out:
+            shutil.copyfileobj(src, out)
+        os.chmod(self.work_dwg, 0o644)
         target_res = server.autocad_target(str(self.work_dwg))
 
         x1, y1, x2, y2 = zoom_window
-        adir = str(Path.home() / ".acmcp").replace("\\", "/")
-        sdir = str(Path.home() / ".acmcp" / "stages").replace("\\", "/")
-        tdir = str(ROOT / "templates").replace("\\", "/")
-
         proj_sub = ""
         if project_name:
             proj_sub += (
-                f'((or (wcmatch _s "*{{{{PROJECT_NAME}}}}*") (wcmatch _s "*江山云著*")) '
+                f'((wcmatch _s "*{{{{PROJECT_NAME}}}}*") '
                 f'(entmod (subst (cons 1 (vl-string-subst {_lsp_str(project_name)} '
-                f'(if (wcmatch _s "*{{{{PROJECT_NAME}}}}*") "{{{{PROJECT_NAME}}}}" "江山云著3-1101") _s)) (assoc 1 _ed) _ed)))'
+                f'"{{{{PROJECT_NAME}}}}" _s)) (assoc 1 _ed) _ed)))'
             )
         if draw_date:
             proj_sub += (
@@ -106,9 +153,7 @@ class RigvonCadSession:
 
         server.run_lisp(
             f"""
-            (setvar "SECURELOAD" 0)
             (setvar "CMDECHO" 0)
-            (setvar "TRUSTEDPATHS" (strcat (getvar "TRUSTEDPATHS") ";{adir};{sdir};{tdir}"))
             (setvar "CECOLOR" "BYLAYER")
             (setvar "CELTYPE" "BYLAYER")
             (setvar "LTSCALE" {ltscale})
@@ -122,6 +167,7 @@ class RigvonCadSession:
             "ready"
             """,
             timeout=90,
+            expected_path=self.work_dwg,
         )
         return target_res
 
@@ -145,7 +191,7 @@ class RigvonCadSession:
             (setvar "EXPERT" 5)
             (setq _prev_last (entlast))
             (setq _base_ss (ssadd))
-            (load "{lsp_s}")
+            (load {_lsp_str(lsp_s)})
             (if (or (not _base_ss) (= (sslength _base_ss) 0))
               (progn
                 (setq _base_ss (ssadd))
@@ -159,6 +205,7 @@ class RigvonCadSession:
             _n
             """,
             timeout=180,
+            expected_path=self.work_dwg,
         )
         return int(res.strip())
 
@@ -196,9 +243,11 @@ class RigvonCadSession:
             x2, y2 = d["p2"]
             lx, ly = d["lpt"]
             tx, ty = d["tpt"]
+            cmds.append("(setq _scx_before (entlast))")
             cmds.append(
                 f'(command "_.DIMLINEAR" (list {x1} {y1} 0.0) (list {x2} {y2} 0.0) "{orient}" (list {lx} {ly} 0.0))'
             )
+            cmds.append(_creation_check("DIMENSION"))
             # For tight spans (<400mm), restore exact original staggered text midpoint (11) to guarantee ZERO overlap!
             if d.get("span", 9999) < 420.0:
                 cmds.append(
@@ -213,7 +262,7 @@ class RigvonCadSession:
         )
         cmds.append('(setvar "CLAYER" "0")')
         cmds.append('_on')
-        res = server.run_lisp("\n".join(cmds), timeout=180)
+        res = server.run_lisp("\n".join(cmds), timeout=180, expected_path=self.work_dwg)
         return int(res.strip())
 
     def add_line(
@@ -356,7 +405,7 @@ class RigvonCadSession:
             )
         res = server.run_lisp(
             f'(setq _sc 0) (foreach _x (list {" ".join(forms)}) (if _x (setq _sc (1+ _sc)))) _sc',
-            timeout=120,
+            timeout=120, expected_path=self.work_dwg,
         )
         n = int(res.strip())
         self._splines.clear()
@@ -403,9 +452,11 @@ class RigvonCadSession:
             kind, p1, p2, lpt = item[0], item[1], item[2], item[3]
             tpt = item[4] if len(item) >= 5 else None
             orient = "_H" if kind == "H" else "_V"
+            cmds.append("(setq _scx_before (entlast))")
             cmds.append(
                 f'(command "_.DIMLINEAR" (list {p1[0]} {p1[1]} 0.0) (list {p2[0]} {p2[1]} 0.0) "{orient}" (list {lpt[0]} {lpt[1]} 0.0))'
             )
+            cmds.append(_creation_check("DIMENSION"))
             if tpt is not None:
                 cmds.append(
                     f'(setq _le (entlast) _led (entget _le)) '
@@ -415,8 +466,10 @@ class RigvonCadSession:
             cmds.append('(if (entlast) (ssadd (entlast) _dim_ss))')
         cmds.append('(setvar "CLAYER" "0")')
         cmds.append('(sslength _dim_ss)')
-        res = server.run_lisp("\n".join(cmds), timeout=180)
-        return int(res.strip())
+        res = server.run_lisp("\n".join(cmds), timeout=180, expected_path=self.work_dwg)
+        if int(res.strip()) != len(dims):
+            raise RuntimeError("A09: incomplete dimensions")
+        return len(dims)
 
     def flush(self, chunk_size: int = 180, regen: bool = True) -> int:
         """Write all queued AutoLISP (entmake ...) forms to a multi-line staged .lsp and load in ONE call.
@@ -428,22 +481,23 @@ class RigvonCadSession:
         _ = chunk_size  # kept for backward signature compatibility
         if not self._forms:
             return 0
-        stages_dir = Path.home() / ".acmcp" / "stages"
-        stages_dir.mkdir(parents=True, exist_ok=True)
-        flush_lsp = stages_dir / "_flush_all.lsp"
-        lines = ["(setq _flush_c 0)"]
-        for form in self._forms:
-            lines.append(f"(if {form} (setq _flush_c (1+ _flush_c)))")
+        from scx_template import temporary_lisp
+        expected = sum(entity_kind(f) is not None for f in self._forms)
+        lines = checked_forms(self._forms)
         if regen:
             lines.append('(command "_.REGEN")')
         lines.append("_flush_c")
-        flush_lsp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        res = server.run_lisp(
-            '(setq _flush_c 0) (load (strcat (getenv "HOME") "/.acmcp/stages/_flush_all.lsp")) _flush_c',
-            timeout=180,
-        )
-        self._forms.clear()
-        return int(res.strip())
+        with temporary_lisp("flush") as flush_lsp:
+            flush_lsp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            res = server.run_lisp(
+                f'(setq _flush_c 0) (load (strcat (getenv "HOME") "/.acmcp/{flush_lsp.name}")) _flush_c',
+                timeout=180,
+                expected_path=self.work_dwg,
+            )
+            if res.strip() != str(expected):
+                raise RuntimeError(f"A09: incomplete entity receipt, expected {expected}")
+            self._forms.clear()
+            return expected
 
     def verify_extents(
         self,
@@ -458,14 +512,18 @@ class RigvonCadSession:
             '(strcat (rtos (car _mn) 2 1) "," (rtos (cadr _mn) 2 1) "," '
             '(rtos (car _mx) 2 1) "," (rtos (cadr _mx) 2 1))',
             timeout=60,
+            expected_path=self.work_dwg,
         )
         vals = [float(x) for x in raw.strip().strip('"').split(",")]
         mnx, mny, mxx, mxy = vals[0], vals[1], vals[2], vals[3]
         ok = (
-            mnx >= -pad
+            mnx < mxx
+            and mny < mxy
+            and mnx >= -pad
             and mny >= -pad
-            and mxx <= expected_max_x + pad
-            and mxy <= expected_max_y + pad
+            and mnx <= pad and mny <= pad
+            and abs(mxx - expected_max_x) <= pad
+            and abs(mxy - expected_max_y) <= pad
         )
         msg = (
             f"EXTMIN=({mnx:.1f}, {mny:.1f}) EXTMAX=({mxx:.1f}, {mxy:.1f}) "
@@ -478,30 +536,58 @@ class RigvonCadSession:
         final_dwg: Path,
         pdf_jobs: list[tuple[Path, tuple[float, float, float, float]]],
         ctb: str = "acad.ctb",
+        **delivery,
     ) -> None:
-        server.autocad_file("save")
-        final_dwg.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(self.work_dwg, final_dwg)
+        """Validate the complete staged generation before switching any destination."""
+        from scx_delivery import export_batch
 
-        if not pdf_jobs:
+        with server.session_lease("export_batch"):
+            export_batch(server, self.work_dwg, final_dwg, pdf_jobs, ctb,
+                         before_publish=self.before_publish, **delivery)
+
+
+@contextlib.contextmanager
+def owned_copy(api, source: Path, parent: Path, kind: str):
+    """Never infer ownership from a reused filename or unlink a possibly open tab."""
+    parent.mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix=f"{kind}_", dir=parent)).resolve()
+    work = folder / f"_{kind}.dwg"
+    shutil.copyfile(source, work)
+    work.chmod(0o600)
+    closed = attempted = False
+    previous = api.TARGET.read_bytes() if api.TARGET.exists() else None
+
+    def close():
+        nonlocal closed, attempted
+        if attempted:
             return
+        attempted = True
+        if not api.is_doc_open(work):
+            raise RuntimeError(f"A05: lost track of scratch drawing, inspect {folder}")
+        api.ensure(str(work))
+        api.autocad_file("close", str(work))
+        if api.is_doc_open(work):
+            raise RuntimeError(f"A05: scratch still open, inspect {folder}")
+        closed = True
 
-        tmp_pairs: list[tuple[Path, Path]] = []
-        plot_cmds: list[str] = []
-        for idx, (final_pdf, (x1, y1, x2, y2)) in enumerate(pdf_jobs):
-            tmp_pdf = self.work_dwg.parent / f"_tmp_plot_{idx:02d}.pdf"
-            tmp_pdf.unlink(missing_ok=True)
-            tmp_pairs.append((tmp_pdf, final_pdf))
-            plot_cmds.append(
-                f'(command "_.-PLOT" "_Y" "Model" "DWG To PDF.pc3" "ISO A3 (420.00 x 297.00 MM)" '
-                f'"_M" "_L" "_N" "_W" "{x1},{y1}" "{x2},{y2}" '
-                f'"_F" "_C" "_Y" {_lsp_str(ctb)} "_Y" "_A" '
-                f'{_lsp_str(str(tmp_pdf))} "_N" "_Y")'
-            )
-
-        plot_cmds.append('"pdf_batch_ok"')
-        server.run_lisp("\n".join(plot_cmds), timeout=300)
-        for tmp_pdf, final_pdf in tmp_pairs:
-            final_pdf.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(tmp_pdf, final_pdf)
-            tmp_pdf.unlink(missing_ok=True)
+    try:
+        api.autocad_target(str(work))
+        # On failure leave the owned tab intact. Closing a dirty tab can open a
+        # modal save prompt and conceal the original exception.
+        yield work, close
+        if not attempted:
+            close()
+    finally:
+        if previous is None:
+            api.TARGET.unlink(missing_ok=True)
+        else:
+            api.TARGET.write_bytes(previous)
+        if closed:
+            for item in (work, work.with_suffix(".bak"), folder / "rigvon_scx.lin",
+                         folder / "scx_custom_v3.lsp", folder / "_runner_plan.lsp", folder / "_runner_ceil.lsp"):
+                if item.is_file() and not item.is_symlink():
+                    item.unlink()
+            if not any(folder.iterdir()):
+                folder.rmdir()
+        else:
+            print(f"[A05] Retained scratch drawing for recovery: {folder}", file=sys.stderr)

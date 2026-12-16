@@ -1,8 +1,8 @@
-"""Reusable Rigvon 沈晨笑标准版 (Shen Chenxiao Edition v2.1) CAD Drawing Engine.
+"""Reusable Rigvon 沈晨笑标准版 (Shen Chenxiao Edition v3.3.4) CAD Drawing Engine.
 
 Provides high-level, clean, zero-offset APIs built on top of:
-  - templates/rigvon_scx_standard.dwg (24 1:1 centered SCX_* blocks + authentic complex linetypes)
-  - scripts/cad_engine.py (RigvonCadSession)
+  - templates/rigvon_scx_standard.dwg (49 1:1 centered SCX_* blocks + authentic complex linetypes)
+  - engine/cad_engine.py (RigvonCadSession)
   - v2.1 Human-Review-Validated Routing Primitives:
       * simplify_ortho_polyline
       * offset_ortho_polyline (true geometric miter CAD OFFSET — zero diagonal corner crossings)
@@ -10,12 +10,11 @@ Provides high-level, clean, zero-offset APIs built on top of:
       * route_edge_to_edge (clean hand-in-hand orthogonal segments between devices)
 
 Designed for BOTH:
-  1. 1:1 exact replication of 《锦江府KNX智能施工图》
+  1. 1:1 exact replication of the reviewed reference sheet
   2. All future Rigvon IntelliCasa smart home construction drawing projects.
 """
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 from typing import Iterable
@@ -26,14 +25,27 @@ ROOT = Path(__file__).resolve().parent.parent
 SCX_TEMPLATE = ROOT / "templates" / "rigvon_scx_standard.dwg"
 SCX_BLOCKS_JSON = ROOT / "templates" / "scx_native_blocks.json"
 
+DEFAULT_CONTACT = "沈15858237221"
 SHEET_W = 27181.9
 SHEET_H = 19221.5
 SHEET_PITCH_X = 32000.0  # Clean horizontal spacing between sheets starting at X=0
 
 
-def load_scx_blocks_meta() -> dict[str, dict]:
-    if SCX_BLOCKS_JSON.exists():
-        return json.loads(SCX_BLOCKS_JSON.read_text(encoding="utf-8")).get("blocks", {})
+def dimension_factor(plan_s: float) -> float:
+    """One millimetre must remain distinguishable at the sheet coordinate precision."""
+    if not (0 < plan_s <= 1) or not math.isfinite(1 / plan_s) or plan_s < math.ulp(SHEET_PITCH_X * 12):
+        raise ValueError("[F05] plan_scale must preserve millimetres and cannot exceed 1:1")
+    return 1.0 / plan_s
+
+
+def load_scx_blocks_meta(catalog=None) -> dict[str, dict]:
+    if catalog is not None or SCX_BLOCKS_JSON.exists():
+        from scx_template import LEGACY_BOX, LOGO, LOGO_BOX, dimensions, read_catalog
+        blocks = (read_catalog(ROOT) if catalog is None else catalog)["blocks"].copy()
+        if blocks[LOGO]["local_bbox"] == LEGACY_BOX:
+            w, h = dimensions(LOGO, LOGO_BOX)
+            blocks[LOGO] = dict(blocks[LOGO], local_bbox=list(LOGO_BOX), trim_body=list(LOGO_BOX), width=w, height=h)
+        return blocks
     return {}
 
 
@@ -64,7 +76,7 @@ def compute_block_plan_box(
     r_xmax = max(px for px, _ in corners)
     r_ymin = min(py for _, py in corners)
     r_ymax = max(py for _, py in corners)
-    k = float(sx) / max(1e-6, float(plan_s))
+    k = float(sx) / float(plan_s)
     return (
         max(1.0, abs(r_xmin) * k - tuck),
         max(1.0, abs(r_ymin) * k - tuck),
@@ -292,6 +304,7 @@ def find_wire_device_overlaps(
     devices: list[tuple[str, tuple[float, float], tuple[float, ...]]],
     clearance: float = 35.0,
     endpoint_tol: float = 18.0,
+    targets: dict[str, tuple[str | None, str | None]] | None = None,
 ) -> list[tuple[str, str, str, float, float]]:
     """Detect ANY wire segment overlapping, piercing, or grazing any non-target device symbol.
 
@@ -311,6 +324,10 @@ def find_wire_device_overlaps(
             ymin, ymax = cy - by, cy + ty
             is_start_target = _pt_dist_to_rect(p_start[0], p_start[1], xmin, ymin, xmax, ymax) <= endpoint_tol
             is_end_target = _pt_dist_to_rect(p_end[0], p_end[1], xmin, ymin, xmax, ymax) <= endpoint_tol
+            if targets is not None:
+                source, target = targets[wname]
+                is_start_target = source == dname and is_start_target
+                is_end_target = target == dname and is_end_target
             if is_start_target or is_end_target:
                 # Target device: still flag if ANY segment pierces deep (>18mm) inside the box interior!
                 in_xmin, in_xmax = xmin + 18.0, xmax - 18.0
@@ -664,7 +681,7 @@ class ScxDrawingBuilder:
         """Create/update native AutoCAD DIMSTYLE '睿光标注' (human-calibrated ACI 220 magenta,
         fixed short extension lines DIMFXLON=1, 45-deg _ArchTick, bold 165mm print-readable text,
         and exact DIMLFAC = 1.0 / plan_s so native DLI ALWAYS displays true 1:1 real-world mm!)."""
-        lfac = 1.0 / max(0.05, float(plan_s))
+        lfac = dimension_factor(float(plan_s))
         ly_s = _lsp_str(layer)
         st_s = _lsp_str(style_name)
         self.sess._forms.extend([
@@ -682,11 +699,14 @@ class ScxDrawingBuilder:
             '(setvar "DIMTOH" 0)',
             '(setvar "DIMTAD" 1)',
             '(setvar "DIMZIN" 8)',
+            # The master inherits a 5 mm increment. DIMDEC alone still shows
+            # 1 mm as 0 and 2033 mm as 2035 in the native dimension block.
+            '(setvar "DIMRND" 0.0)',
             '(setvar "DIMDEC" 0)',
             '(setvar "DIMTDEC" 0)',
             '(setvar "DIMTOFL" 1)',
             '(setvar "DIMTMOVE" 2)',
-            f'(setvar "DIMLFAC" {lfac:.6f})',
+            f'(setvar "DIMLFAC" {lfac:.12f})',
             f'(setvar "DIMCLRD" {int(color)})',
             f'(setvar "DIMCLRE" {int(color)})',
             f'(setvar "DIMCLRT" {int(color)})',
@@ -709,12 +729,12 @@ class ScxDrawingBuilder:
         """Emit a native editable AutoCAD linear DIMENSION (_.DIMLINEAR) + optional _.DIMTEDIT stagger."""
         flag = '"_H"' if orient.upper() == "H" else '"_V"'
         self.sess._forms.append(
-            f'(command "_.DIMLINEAR" (list {p1[0]:.3f} {p1[1]:.3f}) (list {p2[0]:.3f} {p2[1]:.3f}) '
-            f'{flag} (list {line_pt[0]:.3f} {line_pt[1]:.3f}))'
+            f'(command "_.DIMLINEAR" (list {p1[0]:.12f} {p1[1]:.12f}) (list {p2[0]:.12f} {p2[1]:.12f}) '
+            f'{flag} (list {line_pt[0]:.12f} {line_pt[1]:.12f}))'
         )
         if text_pt is not None:
             self.sess._forms.append(
-                f'(command "_.DIMTEDIT" (entlast) (list {text_pt[0]:.3f} {text_pt[1]:.3f}))'
+                f'(command "_.DIMTEDIT" (entlast) (list {text_pt[0]:.12f} {text_pt[1]:.12f}))'
             )
 
     def place_block(
@@ -742,10 +762,10 @@ class ScxDrawingBuilder:
         parts.extend([
             '\'(100 . "AcDbBlockReference")',
             f'(cons 2 {_lsp_str(block_name)})',
-            f'(list 10 {x:.3f} {y:.3f} 0.0)',
-            f'(cons 41 {sx:.6f})',
-            f'(cons 42 {sy:.6f})',
-            f'(cons 43 {sz:.6f})',
+            f'(list 10 {x:.12f} {y:.12f} 0.0)',
+            f'(cons 41 {sx:.12f})',
+            f'(cons 42 {sy:.12f})',
+            f'(cons 43 {sz:.12f})',
             f'(cons 50 {rot:.6f})',
         ])
         self.sess._forms.append(f'(entmake (list {" ".join(parts)}))')
@@ -761,7 +781,7 @@ class ScxDrawingBuilder:
         designer: str = "沈晨笑",
         reviewer: str = "徐月华",
         draw_date: str = "2026.10.23",
-        phone: str = "沈15858237221",
+        phone: str = DEFAULT_CONTACT,
         brand_title: str = "睿光 全宅智能",
     ) -> None:
         """Draw the authentic 沈晨笑版 Cover sheet (P000) in clean local A3 coordinates."""

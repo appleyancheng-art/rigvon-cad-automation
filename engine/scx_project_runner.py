@@ -2738,7 +2738,7 @@ def _isolate_draft(ctx):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Rigvon 沈晨笑标准版 v3.3.4 Generic Config-Driven CAD Builder")
+    ap = argparse.ArgumentParser(description="Rigvon 沈晨笑标准版 v3.4 Generic Config-Driven CAD Builder")
     ap.add_argument("--spec", type=Path, required=True, help="Path to project_spec.json")
     ap.add_argument("--preview-only", action="store_true", help="1-second offline PIL previews + 5-gate QA only")
     ap.add_argument("--no-pdf", action="store_true", help="Skip PDF export & merge; save editable DWG + Gate 6 extents check only (#13)")
@@ -2755,7 +2755,7 @@ def main() -> None:
         if args.force or ctx.partial_sheets or args.no_pdf:
             _isolate_draft(ctx)
     mode_tag = " [KEEP-ORIG-ICONS]" if ctx.keep_orig_icons else ""
-    print(f"=== Rigvon SCX v3.3.4 Runner{mode_tag}: {ctx.project_name} ({len(ctx.sheets)} sheets, auto_fit scale={ctx.plan_s}, center=({ctx.plan_cx},{ctx.plan_cy})) ===")
+    print(f"=== Rigvon SCX v3.4 Runner{mode_tag}: {ctx.project_name} ({len(ctx.sheets)} sheets, auto_fit scale={ctx.plan_s}, center=({ctx.plan_cx},{ctx.plan_cy})) ===")
     t0 = time.time()
     routes = compute_all_routes(ctx)
     print(f"   Computed all routes in {time.time() - t0:.2f}s")

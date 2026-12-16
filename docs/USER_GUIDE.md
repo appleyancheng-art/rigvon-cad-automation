@@ -1,4 +1,4 @@
-# 睿光智能 CAD 施工对接图自动化使用说明（沈晨笑标准版 v3.3.4）
+# 睿光智能 CAD 施工对接图自动化使用说明（沈晨笑标准版 v3.4）
 
 > **工作区与协作**：支持 **Antigravity + Codex** 双 Agent 协同开发与出图，先读 [使用约定](../AGENTS.md) 和 [当前绘图流程](../skill/rigvon-cad-drawing/SKILL.md)。已有安装请在原目录运行 `bash setup.sh --check-update`，无需重新克隆。
 

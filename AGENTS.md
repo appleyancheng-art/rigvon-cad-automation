@@ -1,4 +1,4 @@
-# 睿光智能 CAD 施工对接图自动化（内部分发生产版 v3.3.4）
+# 睿光智能 CAD 施工对接图自动化（内部分发生产版 v3.4）
 
 > **更新日期**：`2026-12-16` ｜ **分发仓库**：`https://github.com/appleyancheng-art/rigvon-cad-automation`
 

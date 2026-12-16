@@ -126,7 +126,7 @@ def board_forms(measured):
     cat_blocks = [b for b in ALL_49_BLOCKS if b not in ("SCX_FRAME_A3", "SCX_KNX_PANEL")]
     forms = [
         '(entmake (list \'(0 . "LWPOLYLINE") \'(100 . "AcDbEntity") \'(8 . "SCX-图框") \'(62 . 7) \'(100 . "AcDbPolyline") \'(90 . 4) \'(70 . 1) (list 10 0.0 0.0) (list 10 27181.9 0.0) (list 10 27181.9 19221.5) (list 10 0.0 19221.5)))',
-        '(entmake (list \'(0 . "MTEXT") \'(100 . "AcDbEntity") \'(8 . "SCX-图例与文字") \'(62 . 7) \'(100 . "AcDbMText") (list 10 13590.0 18550.0 0.0) (cons 40 360.0) \'(41 . 0.0) \'(71 . 5) \'(72 . 5) \'(7 . "Standard") (cons 1 "{\\\\fArial Unicode MS|b1|i0|c134|p0;睿光智能 沈晨笑标准版 v3.3.4 — 49 标准图块（含方形面板与ABB/HDL/中虹/惠风K19/Thinka）与 9 种线型图鉴}") \'(50 . 0.0)))',
+        '(entmake (list \'(0 . "MTEXT") \'(100 . "AcDbEntity") \'(8 . "SCX-图例与文字") \'(62 . 7) \'(100 . "AcDbMText") (list 10 13590.0 18550.0 0.0) (cons 40 360.0) \'(41 . 0.0) \'(71 . 5) \'(72 . 5) \'(7 . "Standard") (cons 1 "{\\\\fArial Unicode MS|b1|i0|c134|p0;睿光智能 沈晨笑标准版 v3.4 — 49 标准图块（含方形面板与ABB/HDL/中虹/惠风K19/Thinka）与 9 种线型图鉴}") \'(50 . 0.0)))',
     ]
     cols, cell_w, cell_h = 10, 2560.0, 2520.0
     x0, y0 = 1750.0, 16500.0
@@ -375,7 +375,7 @@ def stage_generation(root, stage, server):
             server.verified_save(work)
     if server.missing_references():
         raise RuntimeError("G03 unresolved references, candidate cannot be verified")
-    meta = dict(old, edition="沈晨笑标准版 v3.3.4", updated=date.today().isoformat(),
+    meta = dict(old, edition="沈晨笑标准版 v3.4", updated=date.today().isoformat(),
                 blocks=blocks, block_count=len(blocks), linetypes=list(LINES),
                 sha256={p: digest(stage / p) for p in (DWG, PNG, LIN)})
     validate_catalog(meta)

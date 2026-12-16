@@ -1,4 +1,4 @@
-"""Reusable Rigvon 沈晨笑标准版 (Shen Chenxiao Edition v3.3.4) CAD Drawing Engine.
+"""Reusable Rigvon 沈晨笑标准版 (Shen Chenxiao Edition v3.4) CAD Drawing Engine.
 
 Provides high-level, clean, zero-offset APIs built on top of:
   - templates/rigvon_scx_standard.dwg (49 1:1 centered SCX_* blocks + authentic complex linetypes)

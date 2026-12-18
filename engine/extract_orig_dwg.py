@@ -31,6 +31,7 @@ import re
 import shutil
 import sys
 import tempfile
+import unicodedata
 import time
 from pathlib import Path
 
@@ -148,7 +149,7 @@ def _dump_lisp(out_tsv: Path) -> str:
            (setq _sy (if (assoc 42 _e) (cdr (assoc 42 _e)) 1.0))
            (setq _rot (if (assoc 50 _e) (cdr (assoc 50 _e)) 0.0))
            ;; Expand 1-level block geometry FIRST so we also capture real geometry bbox for remote-basepoint blocks!
-           (setq _bdef (tblsearch "BLOCK" _bn) _has_gb nil _gx1 1e18 _gy1 1e18 _gx2 -1e18 _gy2 -1e18)
+           (setq _child_start _n _bdef (tblsearch "BLOCK" _bn) _has_gb nil _gx1 1e18 _gy1 1e18 _gx2 -1e18 _gy2 -1e18)
            (if (and _bdef (assoc 10 _bdef) (> (abs _sx) 1e-8) (> (abs _sy) 1e-8)
                     (equal (abs _sx) (abs _sy) 1e-6) (< (abs _sx) 100.0))
              (progn
@@ -212,7 +213,7 @@ def _dump_lisp(out_tsv: Path) -> str:
                (if _be (_loss "block_limit")))
              (_loss (if (not _bdef) "missing_block" "unsupported_scale")))
            (setq _gb_s (if _has_gb (strcat (_s _gx1) "," (_s _gy1) "," (_s _gx2) "," (_s _gy2)) ""))
-           (princ (strcat "INSERT\\t" _lay "\\t" (itoa _col) "\\t" (_s (car _p1)) "," (_s (cadr _p1)) "\\t" _bn "\\t" (_s _sx) "," (_s _sy) "," (_s _rot) "\\t" _gb_s "\\n") _f)
+           (princ (strcat "INSERT\\t" _lay "\\t" (itoa _col) "\\t" (_s (car _p1)) "," (_s (cadr _p1)) "\\t" _bn "\\t" (_s _sx) "," (_s _sy) "," (_s _rot) "\\t" _gb_s "\\t" (itoa (- _n _child_start)) "\\n") _f)
            (setq _n (1+ _n)))
           ((member _t '("IMAGE" "OLE2FRAME" "SPLINE" "ELLIPSE" "HATCH" "SOLID" "3DFACE" "WIPEOUT"))
            ;; Capture non-standard / raster / camera / spline icons so NOTHING silently vanishes!
@@ -283,13 +284,15 @@ def _parse_tsv(tsv_path: Path, expected_rows: int | None = None) -> list[dict]:
     filtered = []
     fields = {"LOSS": 4, "LINE": 5, "LWPOLYLINE": 5, "CIRCLE": 5, "ARC": 7,
               "TEXT": 6, "MTEXT": 6, "INSERT": 7, "OTHER": 5}
+    starts = {}
     for number, ln in enumerate(rows, 1):
+        starts[number] = len(ents)
         cols = ln.split("\t")
         try:
             et, lay = cols[:2]
             # Explicit legacy TSV may predate INSERT transforms and bounds.
             legacy = expected_rows is None and et == "INSERT" and len(cols) in (5, 6)
-            if not legacy and len(cols) != fields.get(et):
+            if not legacy and not (et == "INSERT" and len(cols) == 8) and len(cols) != fields.get(et):
                 raise ValueError("unknown type or incorrect field count")
             col = int(cols[2])
             if et == "LOSS":
@@ -380,7 +383,34 @@ def _parse_tsv(tsv_path: Path, expected_rows: int | None = None) -> list[dict]:
                         expanded = True
                         bbox = (gx1, gy1, gx2, gy2)
                         gc = (0.5 * (gx1 + gx2), 0.5 * (gy1 + gy2))
-                ents.append({"t": "INSERT", "lay": lay, "col": col, "c": gc, "insert_pt": (x, y), "expanded": expanded, "bn": bn, "rot": rot,
+                # New dumps carry the exact child span (including filtered LOSS rows).
+                children = []
+                if len(cols) == 8:
+                    span = int(cols[7])
+                    if not 0 <= span < number:
+                        raise ValueError("invalid child span")
+                    children = ents[starts[number-span]:]
+                    if any(ch["t"] not in ("LINE", "LWPOLYLINE", "CIRCLE", "ARC")
+                           or "parent_id" in ch for ch in children):
+                        raise ValueError("overlapping insert children")
+                elif expanded:
+                    # Legacy TSV: accept only a contiguous suffix with the same complete envelope.
+                    for ch in reversed(ents):
+                        if ch["t"] not in ("LINE", "LWPOLYLINE", "CIRCLE", "ARC") or "parent_id" in ch:
+                            break
+                        ax, ay, bx, by = ch["bbox"]
+                        if ax < gx1-.1 or ay < gy1-.1 or bx > gx2+.1 or by > gy2+.1:
+                            break
+                        children.append(ch)
+                    if children:
+                        extent = [fn(c["bbox"][j] for c in children)
+                                  for j, fn in enumerate((min, min, max, max))]
+                        if any(abs(a-b) > .1 for a, b in zip(extent, bbox)):
+                            children = []
+                if expanded:
+                    for ch in children:
+                        ch.update(parent_id=number, parent_center=gc, parent_layer=lay)
+                ents.append({"t": "INSERT", "parent_id": number, "lay": lay, "col": col, "c": gc, "insert_pt": (x, y), "expanded": expanded, "bn": bn, "rot": rot,
                              "bbox": bbox})
             elif et == "OTHER":
                 otype = cols[3].strip()
@@ -566,6 +596,70 @@ def clip_line(a, b, window):
     return [(x+lo*dx, y+lo*dy), (x+hi*dx, y+hi*dy)]
 
 
+# Smart layer exclusion presets for single-modelspace overlay DWGs (e.g. decorator drawings
+# where furniture, sanitary fixtures, doors, ceiling dividers and lights share one footprint).
+PRESET_PLAN_EXCLUDE: tuple[str, ...] = (
+    "ibs-grid", "d-地花", "d-flowers", "em-power", "s_wall_hach",
+    "rc-light", "t-天花", "ceiling divider", "t-l30p", "t-t4", "t-p35", "rc-ac",
+)
+PRESET_CEIL_EXCLUDE: tuple[str, ...] = (
+    "ibs-grid", "d-地花", "d-flowers", "d-地面", "ground line", "d-地漏", "s_wall_hach",
+    "em-power", "iff-furn", "ff-furn", "j-家具", "活动家具", "窗帘",
+    "ids-fixt", "ff-fixt", "ae-eqpm",
+    "门板", "door plank", "00-dr-open", "ids-doors",
+    "平面低柜", "ff-light", "p-light", "平面灯具",
+    "rc-ac", "rc-电", "rc-剖面", "equip_喷头",
+)
+EXACT_CEIL_EXCLUDE: frozenset[str] = frozenset({"em", ""})
+_ORIG_LIGHT_RE = re.compile(r"rc-light|灯具点位|天花灯|照明灯", re.I)
+
+
+def _is_orig_light_layer(lay: str) -> bool:
+    return bool(_ORIG_LIGHT_RE.search(lay or ""))
+
+
+def _arc_points(start, end, bulge):
+    """DXF signed tan(sweep/4), with <2 mm sagitta including rounding to 0.1 mm."""
+    x, y = start
+    dx, dy = end[0] - x, end[1] - y
+    chord = math.hypot(dx, dy)
+    if not chord or not bulge or (abs(bulge) <= 1 and chord * abs(bulge) / 2 <= 1.92):
+        return [start, end]
+    sweep = 4 * math.atan(bulge)
+    r = chord * (abs(bulge) + 1 / abs(bulge)) / 4
+    if not math.isfinite(r):
+        raise ValueError("C10: non-finite arc radius")
+    # Avoid acos(1-epsilon) loss for large radii.
+    step = min(math.pi/2, 4 * math.asin(math.sqrt(min(1., .96 / r))))
+    n = max(2, math.ceil(abs(sweep) / step))
+    if n > 100_000:
+        raise ValueError("C10: excessive arc span, verify drawing units")
+    k = (1 / bulge - bulge) / 4
+    cx, cy = x + dx/2 - dy*k, y + dy/2 + dx*k
+    angle = math.atan2(y-cy, x-cx)
+    return [start, *((cx + r * math.cos(angle + sweep*i/n), cy + r * math.sin(angle + sweep*i/n))
+                     for i in range(1, n)), end]
+
+
+def _closed_light_center(pts, bulges):
+    """A standalone symbol needs a real outline. Include the closing arc of a DONUT."""
+    if any(bulges):
+        pts = [p for a, b, bulge in zip(pts, pts[1:] + pts[:1], bulges, strict=True)
+               for p in _arc_points(a, b, bulge)[:-1]]
+    if len(pts) < 3:
+        return None
+    xs, ys = zip(*pts)
+    w, h = max(xs)-min(xs), max(ys)-min(ys)
+    if min(w, h) <= 0 or not 20 <= max(w, h) <= 800:
+        return None
+    # Translate before taking the shoelace sum for large world coordinates.
+    x0, y0 = pts[0]
+    if abs(math.fsum((x-x0)*(v-y0) - (y-y0)*(u-x0)
+                     for (x,y), (u,v) in zip(pts, pts[1:]))) <= 2.:
+        return None
+    return (min(xs)+max(xs))/2, (min(ys)+max(ys))/2
+
+
 def _extract_window(
     ents: list[dict],
     window: tuple[float, float, float, float],
@@ -576,6 +670,11 @@ def _extract_window(
     keep_orig_icons: bool = False,
     source: dict | None = None,
     cluster_id: int | None = None,
+    preset: str = "",
+    keep_orig_lights: bool = False,
+    rotate_deg: int = 0,
+    exclude_light_zones: list[tuple[float, float, float, float]] | None = None,
+    final_dir: Path | None = None,
 ) -> None:
     requested_window = window
     if crop_walls:
@@ -583,12 +682,59 @@ def _extract_window(
     x1, y1, x2, y2 = window
     cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
     w, h = x2 - x1, y2 - y1
-    excl_pats = [p.strip().lower() for p in (exclude_layers or []) if p.strip()]
+    rot_norm = int(rotate_deg) % 360
+    if rot_norm not in (0, 90, 180, 270):
+        raise ValueError(f"C01: --rotate must be 0, 90, 180, or 270 (got {rotate_deg})")
+    rot_rad = math.radians(rot_norm)
+    rw, rh = (h, w) if rot_norm in (90, 270) else (w, h)
+
+    def _rot_rel(dx: float, dy: float) -> tuple[float, float]:
+        if rot_norm == 90:
+            return (-dy, dx)
+        if rot_norm == 180:
+            return (-dx, -dy)
+        if rot_norm == 270:
+            return (dy, -dx)
+        return (dx, dy)
+
+    def _rot_world(px: float, py: float) -> tuple[float, float]:
+        if rot_norm == 0:
+            return (px, py)
+        rx, ry = _rot_rel(px - cx, py - cy)
+        return (cx + rx, cy + ry)
+
+    preset_norm = (preset or "").strip().lower()
+    if preset_norm not in ("", "plan", "ceil"):
+        raise ValueError(f"C01: --preset must be 'plan' or 'ceil' (got {preset!r})")
+    excl_pats: list[str] = []
+    exact_excl: set[str] = set()
+    if preset_norm == "plan":
+        excl_pats.extend(PRESET_PLAN_EXCLUDE)
+    elif preset_norm == "ceil":
+        excl_pats.extend(PRESET_CEIL_EXCLUDE)
+        exact_excl.update(EXACT_CEIL_EXCLUDE)
+        if not keep_orig_lights:
+            excl_pats.append("rc-light")
+    for p in (exclude_layers or []):
+        ps = p.strip().lower()
+        if ps and ps not in excl_pats:
+            excl_pats.append(ps)
+    if keep_orig_lights:
+        excl_pats = [p for p in excl_pats if p != "rc-light"]
 
     def _is_excluded(lay: str) -> bool:
+        ll = lay.strip().lower()
+        if _is_orig_light_layer(lay):
+            if any(p.strip().casefold() in ll for p in exclude_layers or [] if p.strip()):
+                return True
+            if keep_orig_lights:
+                return False
+            if preset_norm in ("ceil", "plan"):
+                return True
+        if ll in exact_excl:
+            return True
         if not excl_pats:
             return False
-        ll = lay.lower()
         return any(pat in ll for pat in excl_pats)
 
     def _in_win(e: dict) -> bool:
@@ -617,42 +763,69 @@ def _extract_window(
         else:
             outside += 1
     print(f"[C10] outside={outside} clipped_segments={clipped} check_curves={curve_review}")
-    sub = [e for e in sub_all if not _is_excluded(e["lay"])]
-    if excl_pats:
-        print(f"   [--exclude-layers] Stripped {len(sub_all) - len(sub)} entities matching {excl_pats}")
+    norm_light_zones: list[tuple[float, float, float, float]] = []
+    for z in (exclude_light_zones or []):
+        zx1, zy1, zx2, zy2 = map(float, z)
+        norm_light_zones.append((min(zx1, zx2), min(zy1, zy2), max(zx1, zx2), max(zy1, zy2)))
+
+    def light_layer(e):
+        parent = e.get("parent_layer")
+        return parent if _is_orig_light_layer(parent) else e["lay"]
+
+    def _in_excluded_light_zone(e: dict) -> bool:
+        if not norm_light_zones or not _is_orig_light_layer(light_layer(e)):
+            return False
+        ex1, ey1, ex2, ey2 = e["bbox"]
+        px, py = e.get("parent_center", ((ex1 + ex2) / 2, (ey1 + ey2) / 2))
+        rx, ry = _rot_rel(px - cx, py - cy)
+        return any(zx1 <= rx <= zx2 and zy1 <= ry <= zy2 for zx1, zy1, zx2, zy2 in norm_light_zones)
+
+    sub = [e for e in sub_all if not _is_excluded(e["lay"]) and not _is_excluded(light_layer(e))
+           and not _in_excluded_light_zone(e)]
+    if excl_pats or norm_light_zones:
+        print(f"   [--exclude-layers] Stripped {len(sub_all) - len(sub)} entities matching layers={excl_pats} light_zones={len(norm_light_zones)}")
     print(f"Window [{x1:.0f},{y1:.0f}]..[{x2:.0f},{y2:.0f}] -> {len(sub)} entities, size={w:.0f}x{h:.0f}mm, center=({cx:.1f},{cy:.1f})")
 
     def _write_base_lsp(dst: Path, col_solid: int, col_dashed: int, lw_code: int) -> int:
         lines: list[str] = ['(if (not _base_ss) (setq _base_ss (ssadd)))']
+        two_pi = 2.0 * math.pi
         for e in sub:
             t = e["t"]
-            c_use = col_dashed if e["col"] in (8, 9, 250, 251, 252, 253) else col_solid
+            is_kept_light = keep_orig_lights and _is_orig_light_layer(light_layer(e))
+            if is_kept_light:
+                c_use = 1
+                lw_use = 18
+            else:
+                c_use = col_dashed if e["col"] in (8, 9, 250, 251, 252, 253) else col_solid
+                lw_use = lw_code
             if t == "LINE":
-                (ax, ay), (bx, by) = e["pts"]
+                (ax, ay), (bx, by) = (_rot_world(*e["pts"][0]), _rot_world(*e["pts"][1]))
                 lines.append(
-                    f'(if (entmake \'((0 . "LINE") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_code}) '
+                    f'(if (entmake \'((0 . "LINE") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_use}) '
                     f'(100 . "AcDbLine") (10 {ax:.2f} {ay:.2f} 0.0) (11 {bx:.2f} {by:.2f} 0.0))) (ssadd (entlast) _base_ss))'
                 )
             elif t == "LWPOLYLINE":
-                pts = e["pts"]
+                pts = [_rot_world(*pt) for pt in e["pts"]]
                 bulges = e.get("bulges", [0.]*len(pts))
                 v_str = " ".join(f"(10 {px:.2f} {py:.2f})" + (f" (42 . {bulge:.8f})" if bulge else "")
                                  for (px, py), bulge in zip(pts, bulges, strict=True))
                 fl = 1 if e.get("closed") else 0
                 lines.append(
-                    f'(if (entmake \'((0 . "LWPOLYLINE") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_code}) '
+                    f'(if (entmake \'((0 . "LWPOLYLINE") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_use}) '
                     f'(100 . "AcDbPolyline") (90 . {len(pts)}) (70 . {fl}) (43 . 0.0) {v_str})) (ssadd (entlast) _base_ss))'
                 )
             elif t == "CIRCLE":
-                (px, py), r = e["c"], e["r"]
+                (px, py), r = _rot_world(*e["c"]), e["r"]
                 lines.append(
-                    f'(if (entmake \'((0 . "CIRCLE") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_code}) '
+                    f'(if (entmake \'((0 . "CIRCLE") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_use}) '
                     f'(100 . "AcDbCircle") (10 {px:.2f} {py:.2f} 0.0) (40 . {r:.2f}))) (ssadd (entlast) _base_ss))'
                 )
             elif t == "ARC":
-                (px, py), r, a1, a2 = e["c"], e["r"], e["a1"], e["a2"]
+                (px, py), r = _rot_world(*e["c"]), e["r"]
+                a1 = (e["a1"] + rot_rad) % two_pi if rot_norm else e["a1"]
+                a2 = (e["a2"] + rot_rad) % two_pi if rot_norm else e["a2"]
                 lines.append(
-                    f'(if (entmake \'((0 . "ARC") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_code}) '
+                    f'(if (entmake \'((0 . "ARC") (100 . "AcDbEntity") (8 . "SCX-底图-灰阶") (62 . {c_use}) (370 . {lw_use}) '
                     f'(100 . "AcDbCircle") (10 {px:.2f} {py:.2f} 0.0) (40 . {r:.2f}) '
                     f'(100 . "AcDbArc") (50 . {a1:.8f}) (51 . {a2:.8f}))) (ssadd (entlast) _base_ss))'
                 )
@@ -666,6 +839,8 @@ def _extract_window(
 
     # Normalized relative segments + structural wall segments (v3.3 panel wall-flush snap) + exact candidates
     rel_segs: list[list[float]] = []
+    segment_layers = []
+    arc_bulges = {}
     wall_segs: list[list[float]] = []
     wall_layers: list[str] = []
     texts: list[dict] = []
@@ -674,69 +849,124 @@ def _extract_window(
     other_objects: list[dict] = []
     orig_icon_boxes: list[dict] = []
     for e in sub:
+        # Keep preserved original lamp blocks out of wall/ceiling geometry segments so P008 stays pure!
+        if keep_orig_lights and _is_orig_light_layer(light_layer(e)):
+            continue
         is_wall_lay = structural_layer(e["lay"])
         if e["t"] == "LINE":
             (ax, ay), (bx, by) = e["pts"]
-            seg = [round(ax - cx, 1), round(ay - cy, 1), round(bx - cx, 1), round(by - cy, 1)]
+            rx1, ry1 = _rot_rel(ax - cx, ay - cy)
+            rx2, ry2 = _rot_rel(bx - cx, by - cy)
+            seg = [round(rx1, 1), round(ry1, 1), round(rx2, 1), round(ry2, 1)]
             rel_segs.append(seg)
+            segment_layers.append(e["lay"])
             if is_wall_lay:
                 wall_segs.append(seg)
                 wall_layers.append(e["lay"])
         elif e["t"] == "LWPOLYLINE":
             pts = e["pts"]
+            is_closed_loop = bool(e.get("closed")) or (
+                len(pts) >= 4 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) <= 2.0
+            )
             pairs = list(zip(pts, pts[1:])) + ([(pts[-1], pts[0])] if e.get("closed") else [])
             for index, ((ax, ay), (bx, by)) in enumerate(pairs):
-                if e.get("bulges") and e["bulges"][index]:
-                    continue  # A chord is not a structural reference.
-                seg = [round(ax - cx, 1), round(ay - cy, 1), round(bx - cx, 1), round(by - cy, 1)]
+                bulge = e["bulges"][index] if e.get("bulges") else 0.0
+                rx1, ry1 = _rot_rel(ax - cx, ay - cy)
+                rx2, ry2 = _rot_rel(bx - cx, by - cy)
+                if bulge:
+                    if not is_wall_lay and is_closed_loop:
+                        arc = _arc_points((rx1, ry1), (rx2, ry2), bulge)
+                        part = math.tan(math.atan(bulge) / (len(arc)-1))
+                        for a, b in zip(arc, arc[1:]):
+                            arc_bulges[str(len(rel_segs))] = part
+                            rel_segs.append([round(c, 1) for c in (*a, *b)])
+                            segment_layers.append(e["lay"])
+                    continue
+                seg = [round(rx1, 1), round(ry1, 1), round(rx2, 1), round(ry2, 1)]
                 rel_segs.append(seg)
+                segment_layers.append(e["lay"])
                 if is_wall_lay:
                     wall_segs.append(seg)
                     wall_layers.append(e["lay"])
-    for e in sub_all:
+    drawn = [e for e in sub if e["t"] in ("LINE", "LWPOLYLINE", "CIRCLE", "ARC")]
+    drawn_inserts = {e["parent_id"] for e in drawn if "parent_id" in e}
+    for e in sub:
         if e["t"] in ("TEXT", "MTEXT"):
-            tx, ty = e["c"]
-            texts.append({"text": e["txt"], "rx": round(tx - cx, 1), "ry": round(ty - cy, 1), "layer": e["lay"]})
+            tx, ty = _rot_rel(e["c"][0] - cx, e["c"][1] - cy)
+            texts.append({"text": e["txt"], "rx": round(tx, 1), "ry": round(ty, 1), "layer": e["lay"]})
         elif e["t"] == "INSERT":
-            ix, iy = e["c"]
+            ix, iy = _rot_rel(e["c"][0] - cx, e["c"][1] - cy)
             bx1, by1, bx2, by2 = e["bbox"]
-            hw, hh = round(0.5 * (bx2 - bx1), 1), round(0.5 * (by2 - by1), 1)
+            hw0, hh0 = round(0.5 * (bx2 - bx1), 1), round(0.5 * (by2 - by1), 1)
+            hw, hh = (hh0, hw0) if rot_norm in (90, 270) else (hw0, hh0)
             rec = {
-                "block": e["bn"], "rx": round(ix - cx, 1), "ry": round(iy - cy, 1),
-                "rot": round(e["rot"], 3), "layer": e["lay"], "half_size": [hw, hh],
+                "block": e["bn"], "rx": round(ix, 1), "ry": round(iy, 1),
+                "rot": round((e["rot"] + rot_rad) % (2.0 * math.pi) if rot_norm else e["rot"], 3),
+                "layer": e["lay"], "half_size": [hw, hh],
             }
             inserts.append(rec)
-            if keep_orig_icons and not _is_excluded(e["lay"]) and 25.0 <= max(hw, hh) <= 900.0:
+            if keep_orig_icons and e.get("parent_id") in drawn_inserts and 25.0 <= max(hw, hh) <= 900.0:
                 orig_icon_boxes.append({"kind": "INSERT", "drawn": bool(e.get("expanded")), "name": e["bn"], "pt": [rec["rx"], rec["ry"]], "box": [hw, hh, hw, hh], "layer": e["lay"]})
         elif e["t"] == "CIRCLE" and 20.0 <= e["r"] <= 180.0:
-            ix, iy = e["c"]
-            circle_lights.append({"rx": round(ix - cx, 1), "ry": round(iy - cy, 1), "r": round(e["r"], 1), "layer": e["lay"]})
+            ix, iy = _rot_rel(e["c"][0] - cx, e["c"][1] - cy)
+            circle_lights.append({"rx": round(ix, 1), "ry": round(iy, 1), "r": round(e["r"], 1), "layer": e["lay"]})
             if keep_orig_icons and not _is_excluded(e["lay"]):
                 rr = round(e["r"], 1)
-                orig_icon_boxes.append({"kind": "CIRCLE", "drawn": True, "name": "CIRCLE", "pt": [round(ix - cx, 1), round(iy - cy, 1)], "box": [rr, rr, rr, rr], "layer": e["lay"]})
+                orig_icon_boxes.append({"kind": "CIRCLE", "drawn": True, "name": "CIRCLE", "pt": [round(ix, 1), round(iy, 1)], "box": [rr, rr, rr, rr], "layer": e["lay"]})
         elif e["t"] == "OTHER":
-            ox_, oy_ = e["c"]
+            ox_, oy_ = _rot_rel(e["c"][0] - cx, e["c"][1] - cy)
             bx1, by1, bx2, by2 = e["bbox"]
-            hw, hh = round(0.5 * (bx2 - bx1), 1), round(0.5 * (by2 - by1), 1)
+            corners = [_rot_rel(px - cx, py - cy) for px in (bx1, bx2) for py in (by1, by2)]
+            rbx1, rbx2 = min(p[0] for p in corners), max(p[0] for p in corners)
+            rby1, rby2 = min(p[1] for p in corners), max(p[1] for p in corners)
+            hw, hh = round(0.5 * (rbx2 - rbx1), 1), round(0.5 * (rby2 - rby1), 1)
             other_objects.append({
                 "type": e["otype"], "layer": e["lay"],
-                "rx": round(ox_ - cx, 1), "ry": round(oy_ - cy, 1),
-                "bbox_rel": [round(bx1 - cx, 1), round(by1 - cy, 1), round(bx2 - cx, 1), round(by2 - cy, 1)],
+                "rx": round(ox_, 1), "ry": round(oy_, 1),
+                "bbox_rel": [round(rbx1, 1), round(rby1, 1), round(rbx2, 1), round(rby2, 1)],
                 "half_size": [hw, hh],
             })
-            if keep_orig_icons and not _is_excluded(e["lay"]) and 25.0 <= max(hw, hh) <= 900.0:
-                orig_icon_boxes.append({"kind": e["otype"], "name": e["otype"], "pt": [round(ox_ - cx, 1), round(oy_ - cy, 1)], "box": [hw, hh, hw, hh], "layer": e["lay"]})
+            # OTHER is diagnostic only, never an entmake or a wiring port.
+
 
     orig_icon_boxes = unique_icons(orig_icon_boxes)
     # Recommend optimal PLAN_S so the floorplan fits comfortably inside SCX_FRAME_A3 safe canvas (14800 x 14600 mm centered at 14900, 9650)
-    rec_scale = fitted_scale(w, h, 14800.0, 14600.0)
+    rec_scale = fitted_scale(rw, rh, 14800.0, 14600.0)
+    kept = set()
+    if keep_orig_lights:
+        for e in drawn:
+            if not _is_orig_light_layer(light_layer(e)):
+                continue
+            if "parent_center" in e:
+                px, py = e["parent_center"]
+            elif e["t"] == "CIRCLE" and 10.0 <= e["r"] <= 300.0:
+                px, py = e["c"]
+            elif e["t"] == "LWPOLYLINE" and e["closed"]:
+                center = _closed_light_center(e["pts"], e.get("bulges", ()))
+                if center is None:
+                    continue
+                px, py = center
+            else:
+                continue
+            lx, ly = _rot_rel(px - cx, py - cy)
+            kept.add((round(lx, 1), round(ly, 1)))
+    kept_light_pts = sorted(kept)
+    sel_meta = {
+        "window": requested_window, "cluster_id": cluster_id, "crop_walls": crop_walls,
+        "exclude_layers": excl_pats, "keep_orig_icons": keep_orig_icons,
+    }
+    if preset_norm:
+        sel_meta["preset"] = preset_norm
+    if keep_orig_lights:
+        sel_meta["keep_orig_lights"] = True
+    if rot_norm:
+        sel_meta["rotate_deg"] = rot_norm
+    if norm_light_zones:
+        sel_meta["exclude_light_zones"] = [[round(v, 1) for v in z] for z in norm_light_zones]
     meta = {
         "name": name,
         "source": source,
-        "selection": {
-            "window": requested_window, "cluster_id": cluster_id, "crop_walls": crop_walls,
-            "exclude_layers": excl_pats, "keep_orig_icons": keep_orig_icons,
-        },
+        "selection": sel_meta,
         "grey_sha256": file_hash(grey_lsp),
         "dump_losses": getattr(ents, "losses", {}),
         "window_stats": dict(outside=outside, clipped_segments=clipped, crossing_curves=curve_review,
@@ -744,12 +974,13 @@ def _extract_window(
         "geometry_count": geometry_count,
         "window": [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
         "orig_center": [round(cx, 1), round(cy, 1)],
-        "size_mm": [round(w, 1), round(h, 1)],
+        "size_mm": [round(rw, 1), round(rh, 1)],
         "recommended_plan_scale": rec_scale,
         "recommended_plan_cx": 14900.0,
         "recommended_plan_cy": 9650.0,
-        "grey_lsp": str(grey_lsp.resolve()),
-        "color_lsp": str(color_lsp.resolve()),
+        "light_evidence_version": 1,
+        "grey_lsp": str(((final_dir or out_dir) / grey_lsp.name).resolve()),
+        "color_lsp": str(((final_dir or out_dir) / color_lsp.name).resolve()),
         "entity_count": len(sub),
         "texts": texts,
         "inserts": inserts,
@@ -757,16 +988,20 @@ def _extract_window(
         "other_objects": other_objects,
         "orig_icon_boxes": orig_icon_boxes,
         "segments": rel_segs,
+        "segment_layers": segment_layers,
+        "arc_bulges": arc_bulges,
         "wall_segments": wall_segs,
         "wall_segment_layers": wall_layers,
     }
+    if kept_light_pts:
+        meta["kept_light_pts"] = kept_light_pts
     meta["record_sha256"] = record_hash(meta)
     meta_path = out_dir / f"{name}_meta.json"
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     cand_path = out_dir / f"{name}_candidates.json"
     cand_path.write_text(json.dumps({
         "orig_center": [round(cx, 1), round(cy, 1)],
-        "size_mm": [round(w, 1), round(h, 1)],
+        "size_mm": [round(rw, 1), round(rh, 1)],
         "recommended_plan_scale": rec_scale,
         "texts": texts,
         "inserts": inserts,
@@ -778,8 +1013,8 @@ def _extract_window(
     # Render high-resolution coordinate-grid PNG so ANY AI agent can accurately read (rx, ry) mm coordinates!
     W, H = 2200, 1800
     pad_l, pad_r, pad_t, pad_b = 120, 80, 90, 100
-    rx_min, rx_max = -0.5 * w - 400, 0.5 * w + 400
-    ry_min, ry_max = -0.5 * h - 400, 0.5 * h + 400
+    rx_min, rx_max = -0.5 * rw - 400, 0.5 * rw + 400
+    ry_min, ry_max = -0.5 * rh - 400, 0.5 * rh + 400
     sc = min((W - pad_l - pad_r) / (rx_max - rx_min), (H - pad_t - pad_b) / (ry_max - ry_min))
     ox = pad_l + 0.5 * ((W - pad_l - pad_r) - (rx_max - rx_min) * sc)
     oy = pad_t + 0.5 * ((H - pad_t - pad_b) - (ry_max - ry_min) * sc)
@@ -820,9 +1055,16 @@ def _extract_window(
         dr.line([tp(ax, ay), tp(bx, by)], fill=(65, 65, 65), width=2)
     for e in sub:
         if e["t"] == "CIRCLE":
-            pcx, pcy = tp(e["c"][0] - cx, e["c"][1] - cy)
+            rcx, rcy = _rot_rel(e["c"][0] - cx, e["c"][1] - cy)
+            pcx, pcy = tp(rcx, rcy)
             rr = max(2.0, e["r"] * sc)
-            dr.ellipse([pcx - rr, pcy - rr, pcx + rr, pcy + rr], outline=(200, 100, 20), width=2)
+            col_c = (210, 30, 30) if (keep_orig_lights and _is_orig_light_layer(light_layer(e))) else (200, 100, 20)
+            dr.ellipse([pcx - rr, pcy - rr, pcx + rr, pcy + rr], outline=col_c, width=2)
+        elif keep_orig_lights and _is_orig_light_layer(light_layer(e)) and e["t"] in ("LINE", "LWPOLYLINE"):
+            pts = e["pts"]
+            pairs = list(zip(pts, pts[1:])) + ([(pts[-1], pts[0])] if e.get("closed") else [])
+            for (ax, ay), (bx, by) in pairs:
+                dr.line([tp(*_rot_rel(ax - cx, ay - cy)), tp(*_rot_rel(bx - cx, by - cy))], fill=(210, 30, 30), width=2)
 
     for obj in other_objects[:120]:
         px, py = tp(obj["rx"], obj["ry"])
@@ -836,9 +1078,10 @@ def _extract_window(
             px, py = tp(item["rx"], item["ry"])
             dr.text((px, py), item["text"], fill=(180, 30, 30), font=f_txt)
 
+    rot_tag = f", rot={rot_norm}deg" if rot_norm else ""
     dr.text(
         (pad_l, 16),
-        f"{name} Coordinate Grid (Plan-Relative mm, origin=(0,0) @ orig_center=({cx:.0f},{cy:.0f}), size={w:.0f}x{h:.0f}mm, rec PLAN_S={rec_scale})",
+        f"{name} Coordinate Grid (Plan-Relative mm, origin=(0,0) @ orig_center=({cx:.0f},{cy:.0f}), size={rw:.0f}x{rh:.0f}mm{rot_tag}, rec PLAN_S={rec_scale})",
         fill=(20, 20, 20),
         font=f_hdr,
     )
@@ -847,20 +1090,34 @@ def _extract_window(
     print(f"Exported: {grey_lsp.name}, {color_lsp.name}, {meta_path.name}, {grid_png.name}")
 
 
-def _load_dump(dwg: Path | None, tsv: Path | None, folder: Path) -> tuple[list, list, dict]:
+def _load_dump(dwg: Path | None, tsv: Path | None, folder: Path, *, cell_size: float = 3500.0) -> tuple[list, list, dict]:
     """Explicit TSV is always offline. Only a first run in a fresh directory may call CAD."""
     if tsv is not None:
         if not tsv.is_file():
             raise ValueError("C01: explicit offline TSV not found")
         ents = _parse_tsv(tsv)
-        return ents, _cluster_views(ents), {"tsv_sha256": file_hash(tsv)}
+        return ents, _cluster_views(ents, cell_size=cell_size), {"tsv_sha256": file_hash(tsv)}
     if dwg is None:
         raise ValueError("C01: provide --inspect/--extract or an explicit offline --tsv")
     dump, index, manifest = (folder / name for name in (DUMP_NAME, CLUSTERS, DUMP_META))
     if any(p.exists() for p in (dump, index, manifest)) or any(folder.glob("*_meta.json")):
         source = verified_dump(folder, dwg)
         ents = _parse_tsv(dump, expected_rows=source["rows"])
-        return ents, json.loads(index.read_text(encoding="utf-8")), source
+        if source.get("cluster_cell") == cell_size:
+            return ents, json.loads(index.read_text(encoding="utf-8")), source
+        clusters = _cluster_views(ents, cell_size=cell_size)
+        # A legacy manifest may lack the cell size. Preserve it if the index is identical.
+        from scx_delivery import publish_set
+        with tempfile.TemporaryDirectory(dir=folder) as staging:
+            new_index, new_manifest = Path(staging) / CLUSTERS, Path(staging) / DUMP_META
+            new_index.write_text(json.dumps(clusters, ensure_ascii=False, indent=2), encoding="utf-8")
+            digest = file_hash(new_index)
+            if digest != source["clusters_sha256"] or "cluster_cell" in source:
+                source.update(cluster_cell=cell_size, clusters_sha256=digest)
+                new_manifest.write_text(json.dumps(source, ensure_ascii=False, indent=2), encoding="utf-8")
+                publish_set(folder, [(new_index, index), (new_manifest, manifest)], lambda: None)
+                print("[C01] 聚类参数已更新，旧底图如未通过来源校验须重新提取。")
+        return ents, clusters, source
 
     source = dwg_source(dwg)
     # Publish the manifest last. Partial writes cannot form a valid cache hit.
@@ -874,15 +1131,88 @@ def _load_dump(dwg: Path | None, tsv: Path | None, folder: Path) -> tuple[list, 
         ents = _parse_tsv(tmp_dump, expected_rows=rows)
         if source != dwg_source(dwg):
             raise ValueError("C01: DWG changed during extraction")
-        clusters = _cluster_views(ents)
+        clusters = _cluster_views(ents, cell_size=cell_size)
         tmp_index, tmp_manifest = Path(staging) / CLUSTERS, Path(staging) / DUMP_META
         tmp_index.write_text(json.dumps(clusters, ensure_ascii=False, indent=2), encoding="utf-8")
-        source.update(rows=rows, tsv_sha256=file_hash(tmp_dump), clusters_sha256=file_hash(tmp_index))
+        source.update(rows=rows, cluster_cell=cell_size, tsv_sha256=file_hash(tmp_dump), clusters_sha256=file_hash(tmp_index))
         tmp_manifest.write_text(json.dumps(source, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp_dump.replace(dump)
         tmp_index.replace(index)
         tmp_manifest.replace(manifest)
     return ents, clusters, source
+
+
+def _batch_windows(args):
+    items = json.loads(args.extract_batch.read_text(encoding="utf-8"))
+    if not isinstance(items, list) or not items:
+        raise ValueError("C01: --extract-batch must be a non-empty JSON list")
+    seen, jobs = set(), []
+    flags = ("crop_walls", "keep_orig_icons", "keep_orig_lights")
+    allowed = {"name", "window", "rotate", "preset", "exclude_layers", "exclude_light_zones", *flags}
+    for i, item in enumerate(items):
+        where = f"C01: extract-batch[{i}]"
+        if not isinstance(item, dict) or set(item) - allowed:
+            raise ValueError(f"{where} 无效对象或未知字段")
+        name = item.get("name")
+        if (not isinstance(name, str) or not name.strip() or name.strip() in (".", "..")
+                or any(c in name for c in "/\\:\0\r\n")):
+            raise ValueError(f"{where}.name 非法文件名")
+        name = name.strip()
+        key = unicodedata.normalize("NFC", name).casefold()
+        if key in seen:
+            raise ValueError(f"{where}.name 文件名重复")
+        seen.add(key)
+
+        def bounds(values, field):
+            if (not isinstance(values, list) or len(values) != 4
+                    or not all(type(n) in (int, float) and math.isfinite(n) for n in values)
+                    or values[0] >= values[2] or values[1] >= values[3]):
+                raise ValueError(f"{where}.{field} 须为有限的 [xmin,ymin,xmax,ymax]")
+            return tuple(map(float, values))
+
+        opts = {k: item.get(k, getattr(args, k)) for k in flags}
+        if any(type(v) is not bool for v in opts.values()):
+            raise ValueError(f"{where} 布尔字段须为 true/false")
+        rot, preset = item.get("rotate", args.rotate), item.get("preset", args.preset)
+        if type(rot) is not int or rot not in (0, 90, 180, 270) or preset not in ("", "plan", "ceil"):
+            raise ValueError(f"{where} rotate / preset 无效")
+        excl = item.get("exclude_layers", [s for s in args.exclude_layers.split(",") if s.strip()])
+        zones = item.get("exclude_light_zones", [])
+        if (not isinstance(excl, list) or not all(isinstance(s, str) and s.strip() for s in excl)
+                or not isinstance(zones, list)):
+            raise ValueError(f"{where} exclude_layers / exclude_light_zones 无效")
+        opts.update(rotate_deg=rot, preset=preset, exclude_layers=excl,
+                    exclude_light_zones=[bounds(z, "exclude_light_zones") for z in zones])
+        jobs.append((name, bounds(item.get("window"), "window"), opts))
+    return jobs
+
+
+def _extract_batch(args, jobs):
+    from scx_delivery import publish_set
+    folder = args.out_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    cache = (DUMP_NAME, CLUSTERS, DUMP_META)
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".scx-extract-") as tmp:
+        stage = Path(tmp)
+        snapshots = {}
+        if not args.tsv and (any((folder / n).exists() for n in cache) or any(folder.glob("*_meta.json"))):
+            verified_dump(folder, args.extract)
+            for n in cache:
+                snapshots[n] = file_hash(folder / n)
+                shutil.copyfile(folder / n, stage / n)
+        ents, _, source = _load_dump(args.extract, args.tsv, stage, cell_size=args.cluster_cell)
+        for name, window, opts in jobs:
+            _extract_window(ents, window, name, stage, source=source, final_dir=folder, **opts)
+        if args.tsv:
+            if file_hash(args.tsv) != source["tsv_sha256"]:
+                raise ValueError("C01: TSV changed during extraction")
+        else:
+            verified_dump(stage, args.extract)
+            if any(file_hash(folder / n) != digest for n, digest in snapshots.items()):
+                raise ValueError("C01: cache changed during extraction")
+        pairs = [(p, folder / p.name) for p in sorted(stage.iterdir(), key=lambda p: p.name == DUMP_META)
+                 if p.is_file() and snapshots.get(p.name) != file_hash(p)]
+        publish_set(folder, pairs, lambda: None)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -893,7 +1223,17 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--cluster", type=int, default=None, help="Cluster ID from clusters.json to extract")
     ap.add_argument("--window", type=str, default=None,
                     help="Manual world bbox xmin,ymin,xmax,ymax (e.g. --window -12000,-1000,2500,2500)")
+    ap.add_argument("--extract-batch", type=Path, default=None,
+                    help="JSON list of {name, window:[x1,y1,x2,y2], crop_walls?, exclude_layers?} for multi-floor villa extraction")
+    ap.add_argument("--cluster-cell", type=float, default=3500.0,
+                    help="Clustering grid cell size in mm (default 3500; use 1500 for tightly stacked villa floors)")
     ap.add_argument("--name", type=str, default="plan", help="Base name (e.g. 'plan' or 'ceil')")
+    ap.add_argument("--preset", type=str, default="", choices=["", "plan", "ceil"],
+                    help="Smart layer-strip preset for single-stack overlay DWGs ('plan' strips ceiling/lights; 'ceil' strips furniture/sanitary/doors/sockets)")
+    ap.add_argument("--keep-orig-lights", action="store_true",
+                    help="Preserve original decorator light blocks (RC-LIGHT etc.) in crisp red inside ceil_grey.lsp")
+    ap.add_argument("--rotate", type=int, default=0, choices=[0, 90, 180, 270],
+                    help="Rotate extracted base CCW in degrees (e.g. --rotate 90 for tall portrait villa plans -> landscape A3)")
     ap.add_argument("--crop-walls", action="store_true", help="Auto-crop outer titleblock frame to architectural wall bbox")
     ap.add_argument("--exclude-layers", type=str, default="", help="Comma-separated layer substrings to strip from grey base")
     ap.add_argument("--keep-orig-icons", action="store_true", help="Export measured bounding boxes of original icons for --keep-orig-icons wiring")
@@ -911,10 +1251,12 @@ def main(argv: list[str] | None = None) -> None:
         ap.error("choose either --inspect or --extract")
     if args.window is not None and args.cluster is not None:
         ap.error("choose either --window or --cluster")
-    if args.extract and args.window is None and args.cluster is None:
-        ap.error("--extract requires --window or --cluster")
+    if args.extract and args.window is None and args.cluster is None and args.extract_batch is None:
+        ap.error("--extract requires --window, --cluster, or --extract-batch")
     if args.cluster is not None and args.cluster < 0:
         ap.error("cluster ID must be non-negative")
+    if not (200.0 <= args.cluster_cell <= 50000.0):
+        ap.error("--cluster-cell must be between 200 and 50000 mm")
     win = None
     if args.window is not None:
         try:
@@ -927,8 +1269,16 @@ def main(argv: list[str] | None = None) -> None:
         ap.error("--name must be a single file stem")
     if args.tsv and (args.out_dir / DUMP_META).exists():
         raise ValueError("C01: use a separate output directory for offline TSV review")
+    if args.out_dir.is_symlink():
+        raise ValueError("C01: linked extraction folder")
+    if args.extract_batch is not None:
+        if (args.inspect or args.cluster is not None or args.window is not None
+                or bool(args.tsv) == bool(args.extract) or any(t.split("=")[0] == "--name" for t in tokens)):
+            ap.error("--extract-batch requires exactly one of --tsv/--extract and cannot use --inspect/--name/--cluster/--window")
+        _extract_batch(args, _batch_windows(args))
+        return
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    ents, clusters, source = _load_dump(args.inspect or args.extract, args.tsv, args.out_dir)
+    ents, clusters, source = _load_dump(args.inspect or args.extract, args.tsv, args.out_dir, cell_size=args.cluster_cell)
     print(f"Parsed {len(ents)} Modelspace entities")
 
     if args.inspect:
@@ -952,6 +1302,9 @@ def main(argv: list[str] | None = None) -> None:
             keep_orig_icons=args.keep_orig_icons,
             source=source,
             cluster_id=args.cluster,
+            preset=args.preset,
+            keep_orig_lights=args.keep_orig_lights,
+            rotate_deg=args.rotate,
         )
 
 

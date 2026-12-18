@@ -1,0 +1,185 @@
+{
+  "project": {
+    "name": "示例·湖畔独栋别墅",
+    "slug": "villa_sample_3f",
+    "phone": "联系设计师",
+    "designer": "沈晨笑",
+    "reviewer": "徐月华",
+    "draw_date": "2026-12-16",
+    "cover_date": "2026.12.16",
+    "cover_subtitle": "全宅三层（-1F ~ 2F）KNX 智能照明与安防网络施工对接图",
+    "sheet_order": "by_system",
+    "sheet_layout": "matrix",
+    "auto_skip_empty_sheets": true,
+    "auto_fit": true
+  },
+  "outputs": {
+    "dir": "./outputs/villa_sample"
+  },
+  "cabinet": {
+    "rows": 4,
+    "title": "智能总机柜：Matech Q-96 四排96位DIN导轨箱",
+    "opening_size": "840*515*120",
+    "note": "注：智能箱预留开孔尺寸：840*515*120，放置于-1F设备间",
+    "row1": [
+      {"id": "main_brk", "block": "SCX_MOD_BREAKER_MAIN", "label": "照明总开"},
+      {"id": "vigi_b1", "block": "SCX_MOD_2P_VIGI", "label": "漏保-1F"},
+      {"id": "vigi_1f", "block": "SCX_MOD_2P_VIGI", "label": "漏保1F"},
+      {"id": "vigi_2f", "block": "SCX_MOD_2P_VIGI", "label": "漏保2F"}
+    ],
+    "row2": [
+      {"id": "knx_psu", "block": "SCX_MOD_HDL_KNX_PSU", "label": "KNX电源\\P960mA"},
+      {"id": "aux_24v", "block": "SCX_MOD_MEANWELL_24V", "label": "24V辅电\\PHDR-100"},
+      {"id": "hdl_485", "block": "SCX_MOD_HDL_485", "label": "485转KNX"},
+      {"id": "gw_ai", "block": "SCX_MOD_YCZNWL_GW", "label": "融合网关"},
+      {"id": "thinka", "block": "SCX_MOD_THINKA", "label": "Thinka"}
+    ],
+    "row3": [
+      {"id": "dali_1", "block": "SCX_MOD_ABB_DALI", "label": "ABB DALI 1\\P地下层"},
+      {"id": "dali_2", "block": "SCX_MOD_ABB_DALI", "label": "ABB DALI 2\\P一层"},
+      {"id": "dali_3", "block": "SCX_MOD_ABB_DALI", "label": "ABB DALI 3\\P二层"}
+    ],
+    "row4": [
+      {"id": "act_12", "block": "SCX_MOD_ACTUATOR_12", "label": "12路开闭执行器\\P花园/特殊回路"}
+    ]
+  },
+  "system_diagram": {
+    "main_feed_cable": "BVR 1*10",
+    "cabinet_feed_cable": "BV 1*2.5",
+    "lighting_trunk_cable": "BVR 1*4",
+    "lighting_branch_cable": "BV 1*1.5",
+    "floor_dali_groups": [
+      {"floor_ids": ["-1F"], "label": "调光控制（-1F 地下影音/车库）", "dali_bus": 1},
+      {"floor_ids": ["1F"], "label": "调光控制（1F 客餐厅）", "dali_bus": 2},
+      {"floor_ids": ["2F"], "label": "调光控制（2F 主次卧）", "dali_bus": 3}
+    ],
+    "actuator_groups": [
+      {"name": "开闭控制（花园庭院灯光）", "circuits": ["门头灯", "草坪灯", "景墙灯", "水景灯"]}
+    ],
+    "cabinet_modules_p002": [
+      "knx_psu", "aux_24v", "hdl_485", "gw_ai", "thinka", "dali_1", "dali_2", "dali_3", "act_12"
+    ]
+  },
+  "floors": [
+    {
+      "id": "-1F",
+      "name": "地下一层(-1F)",
+      "bases": {
+        "plan": {"grey_lsp": "./extracted/b1_plan_grey.lsp", "meta_json": "./extracted/b1_plan_meta.json"},
+        "ceil": {"grey_lsp": "./extracted/b1_ceil_grey.lsp", "meta_json": "./extracted/b1_ceil_meta.json"}
+      },
+      "hubs": {
+        "power_box": {"pt": [-4600, 1200], "rot": 1.5708, "label": "强电总箱"},
+        "smart_box": {"pt": [-4600, -400], "rot": 1.5708, "label": "智能总机柜(Q-96)"},
+        "weak_box": {"pt": [-4600, -2000], "rot": 1.5708, "label": "弱电总机柜"},
+        "ac_hatches": {"K1": [-1200, 1600]}
+      },
+      "panels": [
+        {"id": "P_B1_1", "pt": [-2600, 1200], "keys": 8, "label": "影音室入口"}
+      ],
+      "sensors": [
+        {"id": "S_B1_1", "pt": [800, 1400]}
+      ],
+      "curtains": [],
+      "spots_55": [[-2200, 600], [-600, 600], [1000, 600], [2600, 600]],
+      "spots_75": [],
+      "grilles": [],
+      "chandeliers": [],
+      "leds_ceiling": [
+        {"id": "L_B1_1", "p1": [-2400, -1400], "p2": [2400, -1400], "hatch": "K1", "cores": 3}
+      ],
+      "leds_wood": [],
+      "network": {
+        "include_smart_box": true,
+        "aps": [{"id": "AP_B1_1", "pt": [600, -200], "label": "吸顶AP-B1"}],
+        "poe_cameras": [{"id": "CAM_B1_1", "pt": [3200, 1800], "label": "车库监控1"}],
+        "wireless_cameras": []
+      },
+      "room_labels": [{"pt": [0, 0], "text": "地下影音厅"}],
+      "routes": {}
+    },
+    {
+      "id": "1F",
+      "name": "一层(1F)",
+      "bases": {
+        "plan": {"grey_lsp": "./extracted/f1_plan_grey.lsp", "meta_json": "./extracted/f1_plan_meta.json"},
+        "ceil": {"grey_lsp": "./extracted/f1_ceil_grey.lsp", "meta_json": "./extracted/f1_ceil_meta.json"}
+      },
+      "hubs": {
+        "power_box": {"pt": [-4600, 1400], "rot": 1.5708, "is_riser": true, "label": "强电立管(引自-1F)"},
+        "smart_box": {"pt": [-4600, -200], "rot": 1.5708, "is_riser": true, "label": "智能机箱(引自-1F)", "legend_label": "智能机箱（跨层引自-1F总箱）"},
+        "weak_box": {"pt": [-4600, -1800], "rot": 1.5708, "is_riser": true, "label": "弱电立管(引自-1F)", "legend_label": "弱电立管（引自-1F机柜）"},
+        "ac_hatches": {"K1": [-1400, 1600], "K2": [1800, -1200]}
+      },
+      "panels": [
+        {"id": "P_1F_1", "pt": [-2600, 1200], "keys": 8, "label": "客厅主控"},
+        {"id": "P_1F_2", "pt": [2200, 1200], "keys": 8, "label": "餐厅主控"}
+      ],
+      "sensors": [
+        {"id": "S_1F_1", "pt": [0, 1400]}
+      ],
+      "curtains": [
+        {"id": "C_1F_1", "pt": [0, -2200], "kind": "open", "rot": 0.0}
+      ],
+      "aux_220v_devices": [
+        {"id": "GDN_1F", "pt": [3600, -1800], "kind": "garden_box", "label": "花园设备控制箱", "show_on_p003": true}
+      ],
+      "spots_55": [[-2200, 600], [-600, 600], [1000, 600], [2600, 600]],
+      "spots_75": [],
+      "grilles": [],
+      "chandeliers": [],
+      "leds_ceiling": [
+        {"id": "L_1F_1", "p1": [-2400, -400], "p2": [2400, -400], "hatch": "K1", "cores": 3}
+      ],
+      "leds_wood": [],
+      "network": {
+        "include_smart_box": false,
+        "aps": [{"id": "AP_1F_1", "pt": [400, 200], "label": "吸顶AP-1F"}],
+        "poe_cameras": [{"id": "CAM_1F_1", "pt": [3400, 2000], "label": "庭院监控1"}],
+        "wireless_cameras": []
+      },
+      "room_labels": [{"pt": [-600, 0], "text": "客厅"}, {"pt": [2200, 0], "text": "餐厅"}],
+      "routes": {}
+    },
+    {
+      "id": "2F",
+      "name": "二层(2F)",
+      "bases": {
+        "plan": {"grey_lsp": "./extracted/f2_plan_grey.lsp", "meta_json": "./extracted/f2_plan_meta.json"},
+        "ceil": {"grey_lsp": "./extracted/f2_ceil_grey.lsp", "meta_json": "./extracted/f2_ceil_meta.json"}
+      },
+      "hubs": {
+        "power_box": {"pt": [-4600, 1400], "rot": 1.5708, "is_riser": true, "label": "强电立管(引自-1F)"},
+        "smart_box": {"pt": [-4600, -200], "rot": 1.5708, "is_riser": true, "label": "智能机箱(引自-1F)", "legend_label": "智能机箱（跨层引自-1F总箱）"},
+        "weak_box": {"pt": [-4600, -1800], "rot": 1.5708, "is_riser": true, "label": "弱电立管(引自-1F)"},
+        "ac_hatches": {"K1": [-1200, 1600]}
+      },
+      "panels": [
+        {"id": "P_2F_1", "pt": [-2600, 1200], "keys": 8, "label": "主卧入口"},
+        {"id": "P_2F_2", "pt": [2200, 1200], "keys": 6, "label": "床头面板"}
+      ],
+      "sensors": [
+        {"id": "S_2F_1", "pt": [400, 1400]}
+      ],
+      "curtains": [
+        {"id": "C_2F_1", "pt": [0, -2200], "kind": "open", "rot": 0.0}
+      ],
+      "spots_55": [[-1800, 400], [0, 400], [1800, 400]],
+      "spots_75": [],
+      "grilles": [],
+      "chandeliers": [],
+      "leds_ceiling": [
+        {"id": "L_2F_1", "p1": [-2000, -1200], "p2": [2000, -1200], "hatch": "K1", "cores": 3}
+      ],
+      "leds_wood": [],
+      "network": {
+        "include_smart_box": false,
+        "aps": [{"id": "AP_2F_1", "pt": [200, -200], "label": "吸顶AP-2F"}],
+        "poe_cameras": [],
+        "wireless_cameras": []
+      },
+      "room_labels": [{"pt": [0, 0], "text": "主卧套房"}],
+      "routes": {}
+    }
+  ]
+}

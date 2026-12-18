@@ -610,3 +610,224 @@ def build_all_custom_blocks_lisp(*, inherit_dot=False) -> str:
     blocks.append(_wrap_block("SCX_LED_START_DOT", f))
 
     return "\n".join(blocks)
+
+
+# ---------------------------------------------------------------------------
+# v4.0 Multi-Floor Villa Extension Blocks (non-breaking add-on to 49-block master)
+# ---------------------------------------------------------------------------
+VILLA_EXTENSION_BLOCKS_META: dict[str, dict] = {
+    "SCX_CABINET_4ROW": {
+        "p001_sx": 17.6,
+        "anchor": "center",
+        "local_bbox": [-282.7, -420.0, 282.7, 420.0],
+        "width": 565.4,
+        "height": 840.0,
+        "source_block": "custom_villa_v4",
+        "trim_body": [-282.7, -420.0, 282.7, 420.0],
+    },
+    "SCX_MOD_HDL_485": {
+        "p001_sx": 21.083916,
+        "anchor": "center",
+        "local_bbox": [-18.0, -45.0, 18.0, 45.0],
+        "width": 36.0,
+        "height": 90.0,
+        "source_block": "custom_villa_v4",
+        "trim_body": [-18.0, -45.0, 18.0, 45.0],
+    },
+    "SCX_CEILING_AP": {
+        "plan_sx": 1.0,
+        "legend_sx": 1.75,
+        "anchor": "center",
+        "local_bbox": [-120.0, -120.0, 120.0, 120.0],
+        "width": 240.0,
+        "height": 240.0,
+        "source_block": "custom_villa_v4",
+        "trim_body": [-120.0, -120.0, 120.0, 120.0],
+    },
+    "SCX_POE_CAMERA": {
+        "plan_sx": 1.0,
+        "legend_sx": 1.75,
+        "anchor": "center",
+        "local_bbox": [-120.0, -120.0, 120.0, 120.0],
+        "width": 240.0,
+        "height": 240.0,
+        "source_block": "custom_villa_v4",
+        "trim_body": [-120.0, -120.0, 120.0, 120.0],
+    },
+    "SCX_GARDEN_BOX": {
+        "plan_sx": 1.0,
+        "legend_sx": 1.0,
+        "anchor": "center",
+        "local_bbox": [-240.0, -240.0, 240.0, 240.0],
+        "width": 480.0,
+        "height": 480.0,
+        "source_block": "custom_villa_v4",
+        "trim_body": [-240.0, -240.0, 240.0, 240.0],
+    },
+    "SCX_WALL_SCONCE": {
+        "plan_sx": 1.0,
+        "legend_sx": 1.85,
+        "anchor": "center",
+        "local_bbox": [-90.0, -90.0, 90.0, 90.0],
+        "width": 180.0,
+        "height": 180.0,
+        "source_block": "custom_villa_v4",
+        "trim_body": [-90.0, -90.0, 90.0, 90.0],
+    },
+    "SCX_PENDANT_LAMP": {
+        "plan_sx": 1.0,
+        "legend_sx": 1.65,
+        "anchor": "center",
+        "local_bbox": [-115.0, -115.0, 115.0, 115.0],
+        "width": 230.0,
+        "height": 230.0,
+        "source_block": "custom_villa_v4",
+        "trim_body": [-115.0, -115.0, 115.0, 115.0],
+    },
+    "SCX_LAN_PORT": {
+        "plan_sx": 1.0,
+        "legend_sx": 1.75,
+        "anchor": "center",
+        "local_bbox": [-120.0, -120.0, 120.0, 120.0],
+        "width": 240.0,
+        "height": 240.0,
+        "source_block": "custom_villa_v4",
+        "trim_body": [-120.0, -120.0, 120.0, 120.0],
+    },
+}
+
+VILLA_EXTENSION_BLOCKS = tuple(VILLA_EXTENSION_BLOCKS_META.keys())
+
+
+def required_extensions(raw):
+    """Select runtime definitions without changing the production template."""
+    if not isinstance(raw, dict):
+        return ()
+    cab = raw.get("cabinet") or {}
+    net = raw.get("network") or {}
+    if not isinstance(cab, dict) or not isinstance(net, dict):
+        return ()  # schema validator reports the offending path
+    names = set()
+    if cab.get("rows") == 4 or cab.get("row4"):
+        names.add("SCX_CABINET_4ROW")
+    for field in ("modules", "row1", "row2", "row3", "row4"):
+        if isinstance(cab.get(field), list):
+            names.update(str(m.get("block")) for m in cab[field] if isinstance(m, dict))
+    for key, block in (("aps", "SCX_CEILING_AP"), ("poe_cameras", "SCX_POE_CAMERA"),
+                       ("lan_ports", "SCX_LAN_PORT")):
+        if net.get(key):
+            names.add(block)
+    for key in ("decor_lamps", "aux_220v_devices"):
+        for item in raw.get(key, []) if isinstance(raw.get(key), list) else ():
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("kind", "sconce")).strip().lower()
+            if key == "decor_lamps":
+                names.add("SCX_WALL_SCONCE" if kind == "sconce" else "SCX_PENDANT_LAMP")
+            elif kind == "garden_box":
+                names.add("SCX_GARDEN_BOX")
+    return tuple(name for name in VILLA_EXTENSION_BLOCKS if name in names)
+
+
+def build_villa_extension_blocks_lisp(names=VILLA_EXTENSION_BLOCKS) -> str:
+    """Build a deterministic subset of the eight v4.0 runtime blocks."""
+    blocks: dict[str, str] = {}
+
+    # 1. SCX_CABINET_4ROW (565.4 x 840.0 DIN mm — 4-Row 96-Position Matech Q-96 Smart Cabinet)
+    # 4 DIN rails centered at local y = +283, +94, -95, -284 mm (189mm row pitch)
+    f: list[str] = []
+    f.append(_rect(-282.7, -420.0, 282.7, 420.0, color=7, cw=2.2))
+    f.append(_rect(-271.0, -408.0, 271.0, 408.0, color=8, cw=0.8))
+    # Inner panel opening + top/bottom PE/N busbars
+    f.append(_rect(-246.0, -372.0, 246.0, 372.0, color=8, cw=0.6))
+    f.append(_rect(-180.0, 382.0, 180.0, 398.0, color=5, cw=0.6))
+    f.append(_rect(-180.0, -398.0, 180.0, -382.0, color=3, cw=0.6))
+    # 4 corner mounting bosses
+    for mx in (-260.0, 260.0):
+        for my in (-395.0, 395.0):
+            f.append(_circle(mx, my, 4.5, color=8))
+    # 4 x 35mm DIN mounting rails (spanning x=-242..+242 -> 484mm usable width)
+    for ry in (283.0, 94.0, -95.0, -284.0):
+        f.append(_rect(-242.0, ry - 17.5, 242.0, ry + 17.5, color=9, cw=0.6))
+        f.append(_line(-242.0, ry - 11.5, 242.0, ry - 11.5, color=8))
+        f.append(_line(-242.0, ry + 11.5, 242.0, ry + 11.5, color=8))
+        # Rail end screws
+        f.append(_circle(-234.0, ry, 3.2, color=8))
+        f.append(_circle(234.0, ry, 3.2, color=8))
+    blocks["SCX_CABINET_4ROW"] = _wrap_block("SCX_CABINET_4ROW", f)
+
+    # 2. SCX_MOD_HDL_485 (36 x 90 mm — 2P HDL KNX/RS232/RS485 Converter)
+    f = _din_shell(36.0, 90.0, accent=140)
+    for tx in (-10.0, 0.0, 10.0):
+        f.append(_rect(tx - 3.2, 36.2, tx + 3.2, 43.0, color=8))
+        f.append(_circle(tx, 39.6, 1.8, color=7))
+        f.append(_rect(tx - 3.2, -43.0, tx + 3.2, -36.2, color=8))
+        f.append(_circle(tx, -39.6, 1.8, color=7))
+    f.append(_rect(-13.0, -18.0, 13.0, 18.0, color=140, cw=0.35))
+    f.append(_mtext(0.0, 8.5, "HDL", 5.8, color=140, bold=True))
+    f.append(_mtext(0.0, -1.5, "KNX", 4.6, color=7, bold=True))
+    f.append(_mtext(0.0, -10.0, "485", 5.2, color=3, bold=True))
+    f.append(_circle(-7.0, 29.0, 1.5, color=3))
+    f.append(_circle(0.0, 29.0, 1.5, color=140))
+    f.append(_circle(7.0, 29.0, 1.5, color=1))
+    blocks["SCX_MOD_HDL_485"] = _wrap_block("SCX_MOD_HDL_485", f)
+
+    # 3. SCX_CEILING_AP (240 x 240 mm — Octagonal Ceiling Wi-Fi AP matching Shen Chenxiao style)
+    f = []
+    chamfer = 70.0
+    oct_pts = [
+        (-chamfer, -120.0), (chamfer, -120.0), (120.0, -chamfer), (120.0, chamfer),
+        (chamfer, 120.0), (-chamfer, 120.0), (-120.0, chamfer), (-120.0, -chamfer),
+    ]
+    f.append(_poly(oct_pts, color=150, closed=True, cw=5.0))
+    f.append(_circle(0.0, 0.0, 62.0, color=150))
+    f.append(_circle(0.0, 0.0, 22.0, color=4))
+    f.append(_circle(0.0, -90.0, 10.0, color=4))
+    blocks["SCX_CEILING_AP"] = _wrap_block("SCX_CEILING_AP", f)
+
+    # 4. SCX_POE_CAMERA (240 x 240 mm — PoE Dome/Security Camera matching SC-半球摄像机)
+    f = []
+    f.append(_circle(0.0, 0.0, 118.0, color=170))
+    f.append(_circle(0.0, 0.0, 74.0, color=170))
+    f.append(_circle(0.0, 0.0, 28.0, color=1))
+    f.append(_line(-118.0, 0.0, -74.0, 0.0, color=170))
+    f.append(_line(74.0, 0.0, 118.0, 0.0, color=170))
+    f.append(_line(0.0, -118.0, 0.0, -74.0, color=170))
+    f.append(_line(0.0, 74.0, 0.0, 118.0, color=170))
+    blocks["SCX_POE_CAMERA"] = _wrap_block("SCX_POE_CAMERA", f)
+
+    # 5. SCX_GARDEN_BOX (480 x 480 mm — Outdoor / Garden / Auxiliary Control Box)
+    f = []
+    f.append(_rect(-240.0, -240.0, 240.0, 240.0, color=1, cw=12.0))
+    f.append(_rect(-200.0, -200.0, 200.0, 200.0, color=1, cw=4.0))
+    f.append(_line(-200.0, -200.0, 200.0, 200.0, color=1))
+    f.append(_mtext(0.0, 0.0, "控制箱", 82.0, color=1, bold=True))
+    blocks["SCX_GARDEN_BOX"] = _wrap_block("SCX_GARDEN_BOX", f)
+
+    # 6. SCX_WALL_SCONCE (180 x 180 mm — 24V Decorative Wall Sconce, crisp warm-red double arc + base bar)
+    f = []
+    f.append(_circle(0.0, 0.0, 72.0, color=1))
+    f.append(_circle(0.0, 0.0, 34.0, color=30))
+    f.append(_line(-90.0, -78.0, 90.0, -78.0, color=1))
+    f.append(_line(-56.0, 0.0, 56.0, 0.0, color=30))
+    f.append(_line(0.0, -56.0, 0.0, 56.0, color=30))
+    blocks["SCX_WALL_SCONCE"] = _wrap_block("SCX_WALL_SCONCE", f)
+
+    # 7. SCX_PENDANT_LAMP (230 x 230 mm — 24V Bedside / Bar / Island Decorative Pendant)
+    f = []
+    f.append(_circle(0.0, 0.0, 108.0, color=1))
+    f.append(_circle(0.0, 0.0, 56.0, color=30))
+    f.append(_circle(0.0, 0.0, 18.0, color=1))
+    for k in range(4):
+        ang = k * math.pi / 2.0 + math.pi / 4.0
+        f.append(_line(56.0 * math.cos(ang), 56.0 * math.sin(ang), 108.0 * math.cos(ang), 108.0 * math.sin(ang), color=1))
+    blocks["SCX_PENDANT_LAMP"] = _wrap_block("SCX_PENDANT_LAMP", f)
+
+    # 8. SCX_LAN_PORT (240 x 240 mm — Wired CAT6 RJ45 Wall / TV Console Ethernet Outlet)
+    f = []
+    f.append(_rect(-115.0, -115.0, 115.0, 115.0, color=150, cw=8.0))
+    f.append(_rect(-85.0, -85.0, 85.0, 85.0, color=4, cw=3.0))
+    f.append(_mtext(0.0, 0.0, "LAN", 64.0, color=150, bold=True))
+    blocks["SCX_LAN_PORT"] = _wrap_block("SCX_LAN_PORT", f)
+
+    return "\n".join(blocks[name] for name in names)

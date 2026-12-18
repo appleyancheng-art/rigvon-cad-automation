@@ -134,7 +134,7 @@ class _SpecCheck:
                 self.error(f"{path}.{key}", "须为文本")
 
     def symbol(self, item, path):
-        self.point(item.get("pt"), path + ".pt")
+        valid_point = self.point(item.get("pt"), path + ".pt")
         self.fields(item, path, numbers=("rot",), strings=("label",))
         if "box" in item:
             box = item["box"]
@@ -142,6 +142,7 @@ class _SpecCheck:
                 _number(extent) and float(extent) > 0 for extent in box
             ):
                 self.error(path + ".box", "须提供 2 或 4 个正数半尺寸")
+        return valid_point
 
     def block(self, name, path):
         if not _text(name) or name not in self.meta:
@@ -176,7 +177,7 @@ class _SpecCheck:
             slug = proj["slug"]
             if not _text(slug) or slug in (".", "..") or any(c in slug for c in "/\\\0"):
                 self.error("project.slug", "须为单个非空文件名，不能使用目录路径")
-        self.fields(proj, "project", flags=("auto_fit", "keep_orig_icons", "wood_loops"),
+        self.fields(proj, "project", flags=("auto_fit", "keep_orig_icons", "keep_orig_lights", "wood_loops", "auto_skip_empty_sheets"),
                     strings=("draw_date", "cover_date", "designer", "reviewer", "phone"))
         for key in ("plan_scale", "plan_cx", "plan_cy"):
             v = proj.get(key)
@@ -189,7 +190,9 @@ class _SpecCheck:
         if "dir" in outputs and not _text(outputs["dir"]):
             self.error("outputs.dir", "须为非空路径")
         bases = self.mapping(self.raw.get("bases", {}), "bases")
-        for name in ("plan", "ceil"):
+        for name in ("plan", "ceil", "ceil_led"):
+            if name == "ceil_led" and bases.get(name) is None:
+                continue
             path = "bases." + name
             base = self.mapping(bases.get(name, {}), path)
             self.fields(base, path, flags=("walls_confirmed",), strings=("meta_json", "grey_lsp", "color_lsp"))
@@ -199,10 +202,15 @@ class _SpecCheck:
             if key == "weak_box" and self.hubs.get(key) is None:
                 continue
             path = "hubs." + key
-            self.symbol(self.mapping(self.hubs.get(key), path), path)
+            hobj = self.mapping(self.hubs.get(key), path)
+            self.symbol(hobj, path)
+            self.fields(hobj, path, flags=("is_riser",), strings=("legend_label",))
+            trunk = "p003_cat6" if key == "weak_box" else "p004_bvr4"
+            if hobj.get("is_riser") is True and self.routes.get(trunk):
+                self.error("routes." + trunk, f"与 {path}.is_riser=true 冲突", "E01")
         for key, point in self.hatches.items():
             self.point(point, f"hubs.ac_hatches.{key}")
-        active = ["spots_55", "spots_75", "grilles", "chandeliers", "leds_ceiling"]
+        active = ["spots_55", "spots_75", "grilles", "chandeliers", "decor_lamps", "leds_ceiling"]
         self.wood_loops_enabled = proj.get("wood_loops", True)
         if self.wood_loops_enabled:
             active.append("leds_wood")
@@ -213,14 +221,19 @@ class _SpecCheck:
 
     def cabinet(self):
         cab = self.mapping(self.raw.get("cabinet", {}), "cabinet")
-        self.fields(cab, "cabinet", strings=("title", "note"))
-        for key in ("row1", "row2", "row3", "modules"):
+        self.fields(cab, "cabinet", strings=("title", "note", "opening_size"))
+        if "rows" in cab and (type(cab["rows"]) is not int or cab["rows"] not in (3, 4)):
+            self.error("cabinet.rows", "须为 3 或 4 排", "D02")
+        if cab.get("rows") == 3 and cab.get("row4"):
+            self.error("cabinet.row4", "三排机柜不能包含第四排模块", "D02")
+        for key in ("row1", "row2", "row3", "row4", "modules"):
             for path, _, item in self.items(cab, key, "cabinet."):
                 self.block(item.get("block"), path + ".block")
                 if not _text(item.get("label")):
                     self.error(path + ".label", "须为非空文本")
         diagram = self.mapping(self.raw.get("system_diagram", {}), "system_diagram")
-        self.fields(diagram, "system_diagram", flags=("dual_ch_single_dali_module", "reserve_dali", "reserve_curtain_motor"))
+        self.fields(diagram, "system_diagram", flags=("dual_ch_single_dali_module", "reserve_dali", "reserve_curtain_motor"),
+                    strings=("summary_note",))
         if "reserve_panel_keys" in diagram and (not _integer(diagram["reserve_panel_keys"])
                                                 or int(diagram["reserve_panel_keys"]) not in PANEL_KEYS):
             self.error("system_diagram.reserve_panel_keys", "预留面板须为 1/2/3/4/6/8 键")
@@ -244,7 +257,11 @@ class _SpecCheck:
                 if key in ("panels", "curtains", "sensors") and self.register(names, ident, path + ".id"):
                     self.knx.add(ident)
                 if key == "panels":
-                    self.fields(item, path, numbers=("wall_x", "wall_y"), flags=("snap_to_wall",))
+                    self.fields(item, path, numbers=("wall_x", "wall_y"), flags=("snap_to_wall", "free_standing"))
+                    side = str(item.get("wall_side", "")).strip().upper()
+                    if ("wall_x" in item and side not in ("W", "E") or
+                            "wall_y" in item and side not in ("N", "S") or side not in ("", "W", "E", "N", "S")):
+                        self.error(path + ".wall_side", "须与 wall_x 或 wall_y 对应")
                     keys = self.default(item, path, "keys", 8)
                     try:
                         self.block(panel_block_name(keys), path + ".keys")
@@ -264,11 +281,13 @@ class _SpecCheck:
                         self.aux.add(ident)
                         if item.get("show_on_p003", True):
                             self.register(names, "AUX_" + ident, path + ".id")
-                    kind = str(self.default(item, path, "kind", "ipad")).lower()
-                    if kind not in ("ipad", "homepod"):
-                        self.error(path + ".kind", "须为 ipad 或 homepod，请确认", "D07")
+                    kind = str(self.default(item, path, "kind", "ipad")).strip().lower()
+                    if kind not in ("ipad", "homepod", "garden_box"):
+                        self.error(path + ".kind", "须为 ipad、homepod 或 garden_box，请确认", "D07")
                     elif kind == "ipad":
                         self.block("SCX_IPAD_WALL", path)
+                    elif kind == "garden_box" and "SCX_GARDEN_BOX" in self.meta:
+                        self.block("SCX_GARDEN_BOX", path)
                 elif key == "sockets":
                     self.block(item.get("block", "SCX_SOCKET_STD"), path + ".block")
                     if "scale" in item and (not _number(item["scale"]) or float(item["scale"]) <= 0):
@@ -281,18 +300,18 @@ class _SpecCheck:
 
     def network_nodes(self):
         names = {k: "机箱保留名" for k in ("SMART_BOX", "WEAK_BOX", "smart_box", "weak_box")}
-        self.fields(self.network, "network", flags=("include_smart_box",))
+        self.fields(self.network, "network", flags=("include_smart_box", "show_ac_hatches"))
         weak = bool(self.hubs.get("weak_box"))
         if self.network.get("include_smart_box", weak):
             self.wired.add("SMART_BOX")
-        for key, prefix in (("aps", "AP"), ("poe_cameras", "POE"), ("wireless_cameras", "WCAM")):
+        for key, prefix in (("aps", "AP"), ("poe_cameras", "POE"), ("lan_ports", "LAN"), ("wireless_cameras", "WCAM")):
             for path, i, item in self.items(self.network, key, "network."):
                 self.symbol(item, path)
                 ident = item.get("id", f"{prefix}{i + 1}")
                 if self.register(names, ident, path + ".id") and key != "wireless_cameras":
                     self.wired.add(ident)
         if not weak and (self.wired or self.routes.get("p003_cat6") or self.routes.get("p009_cat6")):
-            self.error("hubs.weak_box", "有 AP、PoE 或机箱 CAT6 接线需求，必须指定弱电箱", "E01")
+            self.error("hubs.weak_box", "有 AP、PoE、有线网口或机箱 CAT6 接线需求，必须指定弱电箱", "E01")
 
     def path(self, pts, path):
         points = self.array(pts, path)
@@ -392,7 +411,7 @@ class _SpecCheck:
             if str(strip.get("kind", "LINE")).upper() != "RECT" and strip.get("allow_mid_tap"):
                 self.error(path + ".allow_mid_tap", "直线灯带只能接物理端点，禁止中接", "E04")
             cores = strip.get("cores", 3)
-            supported = (3,) if wood else (3, 5)
+            supported = (2, 3) if wood else (2, 3, 5)
             if not _integer(cores) or int(cores) not in supported:
                 self.error(path + ".cores", f"本页支持的芯数为 {supported}，请确认", "E04")
                 valid = False
@@ -407,10 +426,51 @@ class _SpecCheck:
                 valid = self.register(names, ident, path + ".id")
                 if "hatch" in fixture:
                     self.hatch(fixture["hatch"], path + ".hatch")
-                if "cores" in fixture and (not _integer(fixture["cores"]) or int(fixture["cores"]) != 3):
-                    self.error(path + ".cores", "吊灯回路仅支持 3 芯，请确认", "E04")
+                if "cores" in fixture and (not _integer(fixture["cores"]) or int(fixture["cores"]) not in (2, 3)):
+                    self.error(path + ".cores", "吊灯回路仅支持 2 或 3 芯，请确认", "E04")
+                    valid = False
+                elif "cores" in fixture:
+                    fixture["cores"] = int(fixture["cores"])
+                if "control" in fixture:
+                    mode = str(fixture["control"]).strip().lower()
+                    if mode not in ("actuator", "dali", "dr", "panel"):
+                        self.error(path + ".control", "须为 actuator、DALI、DR 或 panel", "E04")
+                    fixture["control"] = mode
                 if self.point(fixture.get("pt"), path + ".pt") and valid:
-                    sources[ident] = {"pt": fixture["pt"], "hatch": fixture.get("hatch")}
+                    sources[ident] = {"pt": fixture["pt"], "hatch": fixture.get("hatch"),
+                                      "cores": int(fixture.get("cores", 3)), "control": fixture.get("control")}
+            occupied = {tuple(s["pt"]): k for k, s in sources.items() if "pt" in s}
+            occupied.update({tuple(p): k for k, p in self.hatches.items() if isinstance(p, list)
+                             and len(p) == 2 and all(type(n) in (int, float) for n in p)})
+            for path, i, lamp in self.items(self.raw, "decor_lamps"):
+                ident = lamp.get("id", f"DEC{i}")
+                valid = self.register(names, ident, path + ".id")
+                valid = self.symbol(lamp, path) and valid
+                kind = str(lamp.get("kind", "sconce")).strip().lower()
+                lamp["kind"] = kind
+                if kind not in ("sconce", "pendant", "linear_pendant"):
+                    self.error(path + ".kind", "须为 sconce、pendant 或 linear_pendant", "D07")
+                    valid = False
+                if "hatch" in lamp:
+                    self.hatch(lamp["hatch"], path + ".hatch")
+                if str(lamp.get("control", "dali")).strip().lower() != "dali":
+                    self.error(path + ".control", "装饰灯仅支持 DALI 驱动", "E04")
+                cores = lamp.get("cores", 2)
+                if not _integer(cores) or int(cores) not in (2, 3):
+                    self.error(path + ".cores", "装饰灯回路仅支持 2 或 3 芯，请确认", "E04")
+                    valid = False
+                extras = self.array(lamp.get("extra_pts", []), path + ".extra_pts")
+                valid = valid and isinstance(lamp.get("extra_pts", []), list)
+                for ei, ept in enumerate(extras):
+                    valid = self.point(ept, f"{path}.extra_pts[{ei}]") and valid
+                if valid:
+                    for j, pt in enumerate([lamp["pt"], *extras]):
+                        where = path + (f".extra_pts[{j-1}]" if j else ".pt")
+                        if tuple(pt) in occupied:
+                            self.error(where, f"与 {occupied[tuple(pt)]} 中心重合", "E04")
+                        occupied[tuple(pt)] = where
+                    sources[ident] = {"pt": lamp["pt"], "hatch": lamp.get("hatch"), "cores": int(cores),
+                                      "control": "dali"}
 
         used = set()
         for path, _, loop in self.items(self.routes, "p007_loops" if wood else "p006_loops", "routes."):
@@ -440,6 +500,9 @@ class _SpecCheck:
                 self.error(path + ".cores", f"与设备 {ident} 的 {expected} 芯定义冲突", "E04")
             if source.get("hatch") and source["hatch"] != loop.get("hatch"):
                 self.error(path + ".hatch", f"与设备 {ident} 指定的 {source['hatch']} 冲突", "E04")
+            mode = source.get("control") or ("dali" if expected == 2 or "p1" in source else None)
+            if "control" in loop and str(loop["control"]).strip().lower() != mode:
+                self.error(path + ".control", f"与设备 {ident} 控制方式冲突，请在设备上定义", "E04")
             loop["device_id"] = ident
             loop["pts"][0] = start
             loop["cores"] = expected
@@ -467,6 +530,40 @@ def _fixture_start(source, pt):
     return next((position for position in options if position == pt), None)
 
 
+def validate_villa_header(raw, meta):
+    """Use the same primitive and cabinet checks before normalizing floor overrides."""
+    check = _SpecCheck(dict(raw, hubs={}), meta)
+    project = check.mapping(raw.get("project"), "project")
+    check.fields(project, "project", flags=("auto_skip_empty_sheets", "auto_fit", "wood_loops",
+                                            "keep_orig_icons", "keep_orig_lights"),
+                 strings=("sheet_order", "sheet_layout", "slug", "name", "draw_date", "cover_date",
+                          "cover_subtitle", "designer", "reviewer", "phone"))
+    slug = project.get("slug", "villa")
+    if not _text(slug) or slug.strip() in (".", "..") or any(c in slug for c in "/\\\0"):
+        check.error("project.slug", "须为单个文件名")
+    check.fields(check.mapping(raw.get("outputs", {}), "outputs"), "outputs", strings=("dir",))
+    check.cabinet()
+    if "cabinets" in raw:
+        if raw.get("cabinet"):
+            check.error("cabinets", "与 cabinet 不能同时使用")
+        for i, cab in enumerate(check.array(raw["cabinets"], "cabinets")):
+            local = _SpecCheck({"hubs": {}, "cabinet": cab}, meta)
+            local.cabinet()
+            check.errors.extend(f"cabinets[{i}] {e}" for e in local.errors)
+    for i, floor in enumerate(check.array(raw.get("floors"), "floors")):
+        path = f"floors[{i}]"
+        f = check.mapping(floor, path)
+        if not _text(f.get("id")):
+            check.error(path + ".id", "须为非空文本")
+        check.fields(f, path, flags=("auto_fit", "keep_orig_icons", "keep_orig_lights", "wood_loops"),
+                     strings=("base_prefix",))
+        for key in ("project", "system_diagram", "hubs", "bases", "network", "routes"):
+            if key in f:
+                check.mapping(f[key], path + "." + key)
+    if check.errors:
+        raise ValueError("\n".join(check.errors))
+
+
 def validate_spec(raw: dict, meta: dict) -> None:
     """Normalize supported legacy forms in memory. Never rewrite the user's JSON."""
     if not isinstance(raw, dict):
@@ -486,6 +583,32 @@ def validate_spec(raw: dict, meta: dict) -> None:
         print("[D07] 沿用旧配置默认值 " + ", ".join(check.defaults))
 
 
+def port_issues(name, points, source, target):
+    """Use the same E17 checks during candidate selection and final QA."""
+    issues = []
+    pts = simplify_ortho_polyline(points)
+    if len(pts) < 2:
+        issues.append(f"{name} 裁剪去重后不足两个有效点")
+        return issues
+    for side, point, dev in (("start", pts[0], source), ("end", pts[-1], target)):
+        if dev is None:  # P005 terminates on its fixture chain, covered by Gate 4.
+            continue
+        ident, (cx, cy), box = dev
+        lx, by, rx, ty = _unpack_box(box)
+        gap = _pt_dist_to_rect(*point, cx - lx, cy - by, cx + rx, cy + ty)
+        if gap > PORT_TOLERANCE:
+            issues.append(f"{name}.{side} -> {ident} 间距 {gap:.1f}mm")
+        elif any((lx, by, rx, ty)):
+            neighbour = pts[1] if side == "start" else pts[-2]
+            x, y = point
+            dx, dy = neighbour[0]-x, neighbour[1]-y
+            tol = PORT_TOLERANCE
+            if not ((abs(x-(cx-lx)) <= tol and dx < 0) or (abs(x-(cx+rx)) <= tol and dx > 0)
+                    or (abs(y-(cy-by)) <= tol and dy < 0) or (abs(y-(cy+ty)) <= tol and dy > 0)):
+                issues.append(f"E17 {name}.{side} -> {ident} reversed or tangent")
+    return issues
+
+
 def endpoint_issues(ctx, routes, network_devices) -> list[str]:
     """Check trimmed geometry against the named source and target, not a nearby symbol."""
     issues = []
@@ -501,26 +624,7 @@ def endpoint_issues(ctx, routes, network_devices) -> list[str]:
     network = {name: (name, pt, box) for name, pt, box in network_devices}
 
     def check(name, points, source, target):
-        pts = simplify_ortho_polyline(points)
-        if len(pts) < 2:
-            issues.append(f"{name} 裁剪去重后不足两个有效点")
-            return
-        for side, point, dev in (("start", pts[0], source), ("end", pts[-1], target)):
-            if dev is None:  # P005 terminates on its fixture chain, covered by Gate 4.
-                continue
-            ident, (cx, cy), box = dev
-            lx, by, rx, ty = _unpack_box(box)
-            gap = _pt_dist_to_rect(*point, cx - lx, cy - by, cx + rx, cy + ty)
-            if gap > PORT_TOLERANCE:
-                issues.append(f"{name}.{side} -> {ident} 间距 {gap:.1f}mm")
-            elif any((lx, by, rx, ty)):
-                neighbour = pts[1] if side == "start" else pts[-2]
-                x, y = point
-                dx, dy = neighbour[0]-x, neighbour[1]-y
-                tol = PORT_TOLERANCE
-                if not ((abs(x-(cx-lx)) <= tol and dx < 0) or (abs(x-(cx+rx)) <= tol and dx > 0)
-                        or (abs(y-(cy-by)) <= tol and dy < 0) or (abs(y-(cy+ty)) <= tol and dy > 0)):
-                    issues.append(f"E17 {name}.{side} -> {ident} reversed or tangent")
+        issues.extend(port_issues(name, points, source, target))
 
     for i, pts in enumerate(routes["p3_cat6"]):
         check(f"P003 CAT6_{i}", pts, weak, smart)
@@ -529,7 +633,8 @@ def endpoint_issues(ctx, routes, network_devices) -> list[str]:
         check(f"P003 EIB_{name}", pts, knx[u], knx[v])
     for k, pts in routes["p3_dali"]:
         check(f"P003 DALI_{k}", pts, smart, hatches[k])
-    check("P004 BVR4", routes["p4_bvr4"], power, smart)
+    if routes.get("p4_bvr4"):
+        check("P004 BVR4", routes["p4_bvr4"], power, smart)
     for k, pts in routes["p4_feeders"]:
         check(f"P004 FEEDER_{k}", pts, smart, hatches[k])
     for k, pts in routes.get("p4_aux_220v", []):
@@ -542,6 +647,12 @@ def endpoint_issues(ctx, routes, network_devices) -> list[str]:
         for name, start, pts in routes.get(key, []):
             hatch = hatches[name.split("_", 1)[1]]
             check(f"{tag} {name}", pts, (name, start, (0.0, 0.0)), hatch)
+    for name, pts in routes.get("p6_decor_chains", []):
+        edge = ctx.decor_edges().get(name)
+        if edge:
+            check(f"P006 {name}", pts, *edge)
+        else:
+            issues.append(f"P006 {name} 未知串联段")
     for name, pts in routes.get("p9_cat6", []):
         check(f"P009 {name}", pts, weak, network[name.split("_", 1)[1]])
     return issues
@@ -614,14 +725,15 @@ def coverage_issues(ctx, routes):
         if left != right:
             issues.append(f"E16 {title} missing={dict(left-right)} extra={dict(right-left)}")
 
-    compare("P003 CAT6", [1] if ctx.weak_box else [], [1]*len(routes["p3_cat6"]))
+    expect_p3_c6 = [1] if (ctx.weak_box and not getattr(ctx, "weak_is_riser", False)) else []
+    compare("P003 CAT6", expect_p3_c6, [1]*len(routes["p3_cat6"]))
     compare("P003 DALI", ctx.ac_hatches.keys(), [k for k, _ in routes["p3_dali"]])
     compare("P004 FEEDER", ctx.ac_hatches.keys(), [k for k, _ in routes["p4_feeders"]])
     compare("P004 AUX", [d["id"] for d in ctx.raw.get("aux_220v_devices", [])],
             [k for k, _ in routes.get("p4_aux_220v", [])])
     net = ctx.network_cfg
     expected = ["SMART_BOX"] if ctx.net_sheet_no and ctx.weak_box and net.get("include_smart_box", True) else []
-    for field, prefix in (("aps", "AP"), ("poe_cameras", "POE")):
+    for field, prefix in (("aps", "AP"), ("poe_cameras", "POE"), ("lan_ports", "LAN")):
         expected.extend(d.get("id", f"{prefix}{i+1}") for i, d in enumerate(net.get(field, [])))
     compare("P009 CAT6", expected, [k.removeprefix("CAT6_") for k, _ in routes["p9_cat6"]])
     for key, name, prefix in (("leds_ceiling", "p6", "LED"), ("leds_wood", "p7", "WLED")):
@@ -630,6 +742,7 @@ def coverage_issues(ctx, routes):
         if name == "p6":
             expected.extend(d.get("id", f"CH{i}") if isinstance(d, dict) else f"CH{i}"
                             for i, d in enumerate(ctx.raw.get("chandeliers", [])))
+            expected.extend(d.get("id", f"DEC{i}") for i, d in enumerate(ctx.raw.get("decor_lamps", [])))
         actual = []
         meta = routes.get(name + "_loop_meta", {})
         for loop, start, path in routes[name + "_loops"]:

@@ -21,7 +21,8 @@ import pymupdf
 DEFAULT_ZOOM_CROPS: dict[str, list[tuple[str, tuple[float, float, float, float], int]]] = {
     "P001": [("zoom_P001_cabinet.png", (0.24, 0.16, 0.68, 0.74), 400)],
     "P002": [
-        ("zoom_P002_left_power_K.png", (0.06, 0.14, 0.60, 0.56), 450),
+        ("zoom_P002_left_power_K.png", (0.06, 0.045, 0.62, 0.64), 450),
+        ("zoom_P002_summary.png", (0.015, 0.865, 0.60, 0.978), 450),
         ("zoom_P002_right_devices.png", (0.55, 0.52, 0.85, 0.92), 450),
     ],
     "P003": [("zoom_P003_plan_core.png", (0.28, 0.18, 0.78, 0.82), 360)],
@@ -33,14 +34,21 @@ DEFAULT_ZOOM_CROPS: dict[str, list[tuple[str, tuple[float, float, float, float],
 }
 
 
+def validate_roles(pages, roles):
+    if roles is not None and (not isinstance(roles, dict) or set(roles) != set(pages)
+                              or any(v not in (*DEFAULT_ZOOM_CROPS, "P000", "NETWORK", "SOCKETS")
+                                     for v in roles.values())):
+        raise ValueError("F08: invalid sheet role map")
+
+
 def stale_qa(folder, written):
     """Only retire known output names. Leave manual crops and previews alone."""
     if folder.is_symlink():
         raise ValueError("B06: linked QA folder")
-    crops = {name for group in DEFAULT_ZOOM_CROPS.values() for name, _, _ in group}
+    suffixes = {name[10:] for group in DEFAULT_ZOOM_CROPS.values() for name, _, _ in group}
     current = {p.name for p in written}
     return [p for p in sorted(folder.glob("*.png")) if p.name not in current
-            and (p.name in crops or re.fullmatch(r"(?:P[0-9]{3}_full|zoom_P[0-9]{3}_network)\.png", p.name))
+            and ((re.match(r"zoom_P[0-9]{3}_", p.name) and p.name[10:] in suffixes) or re.fullmatch(r"(?:P[0-9]{3}_full|zoom_P[0-9]{3}_network)\.png", p.name))
             and p.is_file() and not p.is_symlink()]
 
 
@@ -53,25 +61,25 @@ def _finish(folder, written):
     return written
 
 
-def _render(page, sno, out_dir, dpi, network=False):
+def _render(page, sno, out_dir, dpi, network=False, role=None):
     full = out_dir / f"{sno}_full.png"
     if out_dir.is_symlink() or full.is_symlink():
         raise ValueError("B06: linked QA image")
     page.get_pixmap(dpi=dpi).save(full)
     yield full
-    crops = DEFAULT_ZOOM_CROPS.get(sno, [])
-    if network:
+    crops = DEFAULT_ZOOM_CROPS.get(role or sno, [])
+    if role == "NETWORK" or (role is None and network):
         crops = [(f"zoom_{sno}_network.png", (0.26, 0.18, 0.80, 0.82), 450)]
     for name, (a, b, c, d), zoom in crops:
         w, h = page.rect.width, page.rect.height
-        path = out_dir / name
+        path = out_dir / name.replace(role or sno, sno, 1)
         if path.is_symlink():
             raise ValueError("B06: linked QA crop")
         page.get_pixmap(dpi=zoom, clip=pymupdf.Rect(w*a, h*b, w*c, h*d)).save(path)
         yield path
 
 
-def render_qa_from_pdf_dir(pdf_dir, out_dir, dpi=180, *, pages=None, network_page=None):
+def render_qa_from_pdf_dir(pdf_dir, out_dir, dpi=180, *, pages=None, network_page=None, roles=None):
     out_dir.mkdir(parents=True, exist_ok=True)
     record = None
     if pages is None:
@@ -79,18 +87,40 @@ def render_qa_from_pdf_dir(pdf_dir, out_dir, dpi=180, *, pages=None, network_pag
         if not listing.is_file() or listing.is_symlink():
             raise ValueError("F08: select a verified batch directory or use the bookmarked merged PDF")
         record = json.loads(listing.read_text())
-        pages, network_page = record["pages"], record["network"]
+        pages, network_page = record["pages"], record.get("network")
+        roles = record.get("roles")
     if not pages or len(set(pages)) != len(pages) or any(not re.fullmatch("P[0-9]{3}", p) for p in pages):
         raise ValueError("F08: invalid page list")
+    validate_roles(pages, roles)
     if record and [file_hash(pdf_dir / f"{p}.pdf") for p in pages] != record["hashes"]:
         raise ValueError("F08: changed page after publication")
+    net_pages = (
+        set(network_page)
+        if isinstance(network_page, (list, tuple, set))
+        else ({network_page} if network_page else set())
+    )
     written = []
     for sno in pages:
         with pymupdf.open(pdf_dir / f"{sno}.pdf") as doc:
             if len(doc) != 1 or not doc.is_pdf or doc.is_repaired:
                 raise ValueError(f"F08: invalid single sheet {sno}")
-            written.extend(_render(doc[0], sno, out_dir, dpi, sno == network_page))
+            written.extend(_render(doc[0], sno, out_dir, dpi, sno in net_pages, (roles or {}).get(sno)))
     return _finish(out_dir, written)
+
+
+def _bookmark_role(title):
+    """Recover standard villa roles from older merged sheets lacking metadata."""
+    description = title.partition(" ")[2]
+    if description.startswith("KNX模块排布图"):
+        return "P001"
+    if description == "KNX全宅系统图":
+        return "P002"
+    if not description.startswith("[") or "] " not in description:
+        return None
+    labels = {"KNX设备布线图": "P003", "照明电源布线图": "P004", "灯具布线图": "P005",
+              "吊顶灯带布线图": "P006", "木作灯带布线图": "P007", "灯具定位图": "P008",
+              "网络监控弱电布线图": "NETWORK", "插座布置图": "SOCKETS"}
+    return labels.get(description.partition("] ")[2])
 
 
 def render_qa_from_merged(merged_pdf, out_dir, dpi=180):
@@ -105,8 +135,13 @@ def render_qa_from_merged(merged_pdf, out_dir, dpi=180):
             if level != 1 or number != idx or not re.fullmatch("P[0-9]{3}", code) or code in seen:
                 raise ValueError("F08: wrong or duplicate sheet bookmark")
             seen.add(code)
+        keywords = (doc.metadata or {}).get("keywords") or ""
+        roles = json.loads(keywords.removeprefix("scx-pages:")) if keywords.startswith("scx-pages:") else None
+        validate_roles(seen, roles)
         for idx, (_, title, _) in enumerate(toc):
-            written.extend(_render(doc[idx], title.split(" ", 1)[0], out_dir, dpi, "网络" in title))
+            sno = title.split(" ", 1)[0]
+            role = roles[sno] if roles else _bookmark_role(title)
+            written.extend(_render(doc[idx], sno, out_dir, dpi, "网络" in title, role))
     return _finish(out_dir, written)
 
 

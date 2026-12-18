@@ -198,7 +198,8 @@ def doctor(repo, uv, bundle):
     with tempfile.TemporaryDirectory(prefix="scx-doctor-") as folder:
         path = Path(folder) / "demo.json"
         spec = json.loads((repo / "examples/project_spec.example.json").read_text())
-        spec["outputs"] = {"dir": str(path.parent / "preview")}
+        # Resolve against the spec directory, not macOS's /var temporary alias.
+        spec["outputs"] = {"dir": "preview"}
         path.write_text(json.dumps(spec))
         print("[INFO] Offline example, five hard gates. Cross-system and dogleg counts are advisory.",
               flush=True)

@@ -1,4 +1,4 @@
-"""Reusable Rigvon 沈晨笑标准版 (Shen Chenxiao Edition v3.4) CAD Drawing Engine.
+"""Reusable Rigvon 沈晨笑标准版 (Shen Chenxiao Edition v4.0) CAD Drawing Engine.
 
 Provides high-level, clean, zero-offset APIs built on top of:
   - templates/rigvon_scx_standard.dwg (49 1:1 centered SCX_* blocks + authentic complex linetypes)
@@ -29,6 +29,7 @@ DEFAULT_CONTACT = "沈15858237221"
 SHEET_W = 27181.9
 SHEET_H = 19221.5
 SHEET_PITCH_X = 32000.0  # Clean horizontal spacing between sheets starting at X=0
+SHEET_PITCH_Y = 24000.0  # Clean vertical spacing between rows in 2D villa matrix layout
 
 
 def dimension_factor(plan_s: float) -> float:
@@ -38,13 +39,17 @@ def dimension_factor(plan_s: float) -> float:
     return 1.0 / plan_s
 
 
-def load_scx_blocks_meta(catalog=None) -> dict[str, dict]:
+def load_scx_blocks_meta(catalog=None, *, include_villa: bool = False) -> dict[str, dict]:
     if catalog is not None or SCX_BLOCKS_JSON.exists():
         from scx_template import LEGACY_BOX, LOGO, LOGO_BOX, dimensions, read_catalog
         blocks = (read_catalog(ROOT) if catalog is None else catalog)["blocks"].copy()
         if blocks[LOGO]["local_bbox"] == LEGACY_BOX:
             w, h = dimensions(LOGO, LOGO_BOX)
             blocks[LOGO] = dict(blocks[LOGO], local_bbox=list(LOGO_BOX), trim_body=list(LOGO_BOX), width=w, height=h)
+        if include_villa:
+            from scx_custom_symbols import VILLA_EXTENSION_BLOCKS_META
+            for k, v in VILLA_EXTENSION_BLOCKS_META.items():
+                blocks.setdefault(k, dict(v))
         return blocks
     return {}
 
@@ -616,11 +621,15 @@ class ScxDrawingBuilder:
         rot: float = 0.0,
         raw_mtext: bool = False,
     ) -> None:
+        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", r"\P")
         if raw_mtext:
             body = text
         else:
             b = 1 if bold else 0
             body = f"{{\\f{font}|b{b}|i0|c134|p0;{text}}}"
+        # DXF continuation groups must precede one final group 1, even at
+        # exact multiples of 240. Split the logical text before Lisp escaping.
+        chunks = [body[i:i+240] for i in range(0, len(body), 240)] or [""]
         parts = [
             '\'(0 . "MTEXT")',
             '\'(100 . "AcDbEntity")',
@@ -633,7 +642,8 @@ class ScxDrawingBuilder:
             f'(cons 71 {int(attach)})',
             '\'(72 . 5)',
             f'(cons 7 {_lsp_str(style)})',
-            f'(cons 1 {_lsp_str(body)})',
+            *(f'(cons 3 {_lsp_str(chunk)})' for chunk in chunks[:-1]),
+            f'(cons 1 {_lsp_str(chunks[-1])})',
             f'(cons 50 {float(rot):.6f})',
         ]
         self.sess._forms.append(f'(entmake (list {" ".join(parts)}))')

@@ -1,6 +1,7 @@
 """A03/A11. Prepare a complete generation, then switch it under the caller's lease."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -25,7 +26,7 @@ def validate_pdf(doc, count):
             raise ValueError("A11: missing content or wrong ISO A3 paper size")
 
 
-def verify_and_merge(paths, output=None, titles=()):
+def verify_and_merge(paths, output=None, titles=(), roles=None):
     if output is not None and (len(paths) != len(titles) or not titles):
         raise ValueError("A11: page and bookmark counts differ")
     with pymupdf.open() as merged:
@@ -38,12 +39,17 @@ def verify_and_merge(paths, output=None, titles=()):
         if output is None:
             return
         toc = [[1, title, i] for i, title in enumerate(titles, 1)]
+        if roles is not None:
+            keywords = "scx-pages:" + json.dumps(roles, sort_keys=True)
+            merged.set_metadata({"keywords": keywords})
         merged.set_toc(toc)
         merged.save(output, deflate=True, garbage=3)
     with pymupdf.open(output) as saved:
         validate_pdf(saved, len(paths))
         if saved.get_toc() != toc:
             raise ValueError("A11: incorrect merged PDF bookmarks")
+        if roles is not None and (saved.metadata or {}).get("keywords") != keywords:
+            raise ValueError("A11: incorrect merged PDF role keywords")
 
 
 def _target(root, path):
@@ -149,8 +155,9 @@ def _check_owner(root, dwg, owner, targets):
 
 def confirm_plot_target(server, work):
     """Re-establish the live drawing after -PLOT before issuing another QSAVE."""
-    # The plot receipt can precede keyboard focus returning to the command line.
-    time.sleep(0.5)
+    # AutoCAD 2026 async plot-completion UI briefly interrupts System Events keystrokes
+    # around 1.5-2.0s after -PLOT returns; wait 3.5s so the command line is fully idle.
+    time.sleep(3.5)
     # ensure() can open a closed DWG. Losing the scratch tab must abort the
     # generation, even if the first save left a valid file on disk.
     if not server.is_doc_open(work):
@@ -158,10 +165,26 @@ def confirm_plot_target(server, work):
     server.ensure(str(work))
 
 
+@contextmanager
+def _delivery_stage(root):
+    stage = Path(tempfile.mkdtemp(dir=root, prefix=".scx-stage-"))
+    try:
+        yield stage
+    except TimeoutError as exc:
+        # AutoCAD can still write to the exact path sent to -PLOT.
+        exc.add_note(f"A11: timeout, inspect retained staging directory after AutoCAD stops: {stage}")
+        raise
+    except BaseException:
+        shutil.rmtree(stage)
+        raise
+    else:
+        shutil.rmtree(stage)
+
+
 def export_batch(server, work, dwg, jobs, ctb, *, merged_pdf=None, titles=(), owner=None,
-                 before_publish=None, qa_dir=None, network_page=None, fingerprint=None):
+                 before_publish=None, qa_dir=None, network_page=None, fingerprint=None, roles=None):
     from cad_engine import _lsp_str
-    from qa_render import render_qa_from_pdf_dir, stale_qa
+    from qa_render import render_qa_from_pdf_dir, stale_qa, validate_roles
 
     def check_closed():
         if server.is_doc_open(dwg):
@@ -180,15 +203,16 @@ def export_batch(server, work, dwg, jobs, ctb, *, merged_pdf=None, titles=(), ow
         initial[manifest] = _target(root, manifest)
         if manifest.exists() and json.loads(manifest.read_text()).get("owner") != owner:
             raise ValueError("B06: plot folder belongs to another project")
-    if (root / ".scx-pending.json").exists():
+    journal = root / ".scx-pending.json"
+    if journal.is_symlink() or journal.exists():
         raise RuntimeError("A11: incomplete previous publication")
-    with tempfile.TemporaryDirectory(dir=root, prefix=".scx-stage-") as tmp:
-        stage = Path(tmp)
+    with _delivery_stage(root) as stage:
         plots = stage / "pages"
         plots.mkdir()
         paths = [plots / p.name for p, _ in jobs]
         if len({_key(p) for p in paths}) != len(paths):
             raise ValueError("B06: repeated plot job")
+        validate_roles([p.stem for p in paths], roles)
         server.verified_save(work, timeout=300)
         if jobs:
             commands = []
@@ -197,13 +221,14 @@ def export_batch(server, work, dwg, jobs, ctb, *, merged_pdf=None, titles=(), ow
                     f'(command "_.-PLOT" "_Y" "Model" "DWG To PDF.pc3" "ISO A3 (420.00 x 297.00 MM)" '
                     f'"_M" "_L" "_N" "_W" "{x1},{y1}" "{x2},{y2}" '
                     f'"_F" "_C" "_Y" {_lsp_str(ctb)} "_Y" "_A" {_lsp_str(str(pdf))} "_N" "_Y")')
-            result = server.run_lisp("\n".join(commands + ['"pdf_batch_ok"']), timeout=300, expected_path=work)
+            plot_timeout = max(300, len(jobs) * 15)
+            result = server.run_lisp("\n".join(commands + ['"pdf_batch_ok"']), timeout=plot_timeout, expected_path=work)
             if result.strip().strip('"') != "pdf_batch_ok":
                 raise RuntimeError("A03: plot failed")
             confirm_plot_target(server, work)
-            server.verified_save(work, timeout=120)
+            server.verified_save(work, timeout=300)
         merged = stage / "combined.pdf" if merged_pdf else None
-        verify_and_merge(paths, merged, titles)
+        verify_and_merge(paths, merged, titles, roles)
         staged_dwg = stage / "work.dwg"
         _copy(work, staged_dwg)
         with staged_dwg.open("rb") as f:
@@ -214,7 +239,7 @@ def export_batch(server, work, dwg, jobs, ctb, *, merged_pdf=None, titles=(), ow
             pairs.append((merged, merged_pdf))
         retire = []
         if qa_dir and paths:
-            images = render_qa_from_pdf_dir(plots, stage / "qa", pages=[p.stem for p in paths], network_page=network_page)
+            images = render_qa_from_pdf_dir(plots, stage / "qa", pages=[p.stem for p in paths], network_page=network_page, roles=roles)
             pairs += [(p, qa_dir / p.name) for p in images]
             retire = stale_qa(qa_dir, images)
         if manifest:
@@ -222,7 +247,7 @@ def export_batch(server, work, dwg, jobs, ctb, *, merged_pdf=None, titles=(), ow
                 raise ValueError("B06: multiple plot directories")
             listing = stage / "pages.json"
             listing.write_text(json.dumps(dict(owner=owner, pages=[p.stem for p in paths],
-                                                network=network_page, hashes=[file_hash(p) for p in paths])))
+                                                network=network_page, roles=roles, hashes=[file_hash(p) for p in paths])))
             pairs.append((listing, manifest))
         if index:
             record = stage / "manifest.json"

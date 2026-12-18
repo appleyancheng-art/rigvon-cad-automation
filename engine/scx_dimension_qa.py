@@ -12,6 +12,23 @@ COVE_TIER_MM = 180.0
 WALL_RETURN_MM = 650.0
 
 
+class BaseSegments(list):
+    """Keep exact minor arc curvature alongside the topology approximation."""
+    def __init__(self, data):
+        super().__init__(tuple(map(float, s)) for s in data.get("segments", []))
+        self.curves = {}
+        for i, bulge in data.get("arc_bulges", {}).items():
+            a, b, c, d = self[int(i)]
+            self.curves[(a, b), (c, d)] = bulge
+            self.curves[(c, d), (a, b)] = -bulge
+
+
+class _CurvedFace(list):
+    def __init__(self, face, curves):
+        super().__init__(face)
+        self.caps = [(a, b, curves[a, b]) for a, b in face if (a, b) in curves]
+
+
 def _ceiling_only(plan, ceiling):
     """Subtract shared collinear intervals, independent of endpoint order or segmentation."""
     # Index horizontal/vertical strokes by their transverse coordinate. This
@@ -138,7 +155,8 @@ def _closed_trays(cove_h, cove_v, plan, ceiling):
                 # splits a walk into rings, so a hanging branch cannot close a gap.
                 start = positions[a]
                 if face := _simple_face(stack[start:]):
-                    yield face
+                    curves = getattr(ceiling, "curves", {})
+                    yield _CurvedFace(face, curves) if curves else face
                 for vertex in stack[start+1:]:
                     del positions[vertex]
                 del stack[start+1:]
@@ -149,8 +167,27 @@ def _closed_trays(cove_h, cove_v, plan, ceiling):
 
 def _contains(ring, fixture):
     x, y = fixture
-    return sum((b > y) != (d > y) and x < a + (y-b)*(c-a)/(d-b)
+    inside = sum((b > y) != (d > y) and x < a + (y-b)*(c-a)/(d-b)
                for (a, b), (c, d) in ring) % 2 == 1
+    # The symmetric difference between an arc and its chord is a circular
+    # segment. Test its true radius near the edge, regardless of winding.
+    for (a, b), (c, d), bulge in getattr(ring, "caps", ()):
+        length = dist((a, b), (c, d))
+        if not length or not bulge:
+            continue
+        u, v = (c-a)/length, (d-b)/length
+        along = (x-a)*u + (y-b)*v
+        normal = (y-b)*u - (x-a)*v
+        if not 0 <= along <= length or abs(normal) > abs(bulge)*length/2 + 1e-6:
+            continue
+        error = along*(along-length) + normal*(normal - length*(1/bulge-bulge)/2)
+        if abs(error) <= 1e-7:
+            return False
+        if abs(normal) < 1e-8:
+            inside = bulge > 0
+        elif normal*bulge < 0 and error < 0:
+            inside = not inside
+    return inside
 
 
 def structural_corners(walls, axis):
@@ -178,6 +215,47 @@ def wall_caps(walls, axis):
                 and 120 <= abs(p[1-axis]-q[1-axis]) < 240
                 and (corners[p][axis]-p[axis]) * (corners[q][axis]-q[axis]) > 0):
             yield s
+
+
+def merge_colinear_walls(walls, axis):
+    """Merge exactly colinear touching wall segments along `axis` (0=vertical, 1=horizontal).
+
+    AutoCAD plans frequently split one continuous structural wall into touching
+    sub-segments (e.g. 155 + 200 + 400 mm). Only segments sharing the exact same
+    transverse coordinate (<= 0.01 mm) and touching within JOIN_MM (1.0 mm) are
+    merged; non-touching or slightly tilted segments keep their exact endpoints.
+    """
+    out = []
+    candidates = []
+    for seg in walls:
+        a, b = seg[axis], seg[axis + 2]
+        if abs(a - b) > 0.01:
+            if abs(a - b) < 8:
+                out.append(seg)
+            continue
+        lo, hi = sorted((seg[1 - axis], seg[3 - axis]))
+        if hi - lo < 1e-3:
+            continue
+        c = 0.5 * (a + b)
+        candidates.append((c, lo, hi))
+    # Bound the whole cluster by its first coordinate, not by the last
+    # neighbour (which would admit arbitrarily large cumulative drift).
+    groups = []
+    for item in sorted(candidates):
+        if not groups or item[0] > groups[-1][0][0] + .01 + 1e-9:
+            groups.append([])
+        groups[-1].append(item)
+    for items in groups:
+        items.sort(key=lambda t: (t[1], t[2]))
+        cur_c, cur_lo, cur_hi = items[0]
+        for c, lo, hi in items[1:]:
+            if lo <= cur_hi + JOIN_MM:
+                cur_hi = max(cur_hi, hi)
+            else:
+                out.append((cur_c, cur_lo, cur_c, cur_hi) if axis == 0 else (cur_lo, cur_c, cur_hi, cur_c))
+                cur_c, cur_lo, cur_hi = c, lo, hi
+        out.append((cur_c, cur_lo, cur_c, cur_hi) if axis == 0 else (cur_lo, cur_c, cur_hi, cur_c))
+    return sorted(out, key=tuple)
 
 
 def _on_wall(axis, point, walls, *, min_length=240):
@@ -438,6 +516,7 @@ def dimension_evidence(fixtures, dims, h_chains, v_chains, walls,
         intervals, anchors, bands = [], [], {}
         corners = set(structural_corners(walls, axis))
         caps = list(wall_caps(walls, axis))
+        merged_walls = merge_colinear_walls(walls, axis)
         for number, dim in enumerate(dims):
             if dim["orient"] != orient:
                 continue
@@ -452,7 +531,7 @@ def dimension_evidence(fixtures, dims, h_chains, v_chains, walls,
                 continue
             lamp = matches[0]
             anchor = b if lamp == a else a
-            if _on_wall(axis, anchor, walls):
+            if _on_wall(axis, anchor, walls) or _on_wall(axis, anchor, merged_walls):
                 source, boundaries = wall_source, {"wall"}
             elif _on_wall(axis, anchor, caps, min_length=120) and anchor[1-axis] == lamp[1-axis]:
                 source, boundaries = "structural_cap", {"wall"}

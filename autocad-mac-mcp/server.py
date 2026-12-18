@@ -563,7 +563,7 @@ _FRONT_GUARD = (f'tell application "System Events" to if (bundle identifier of f
                 f'whose frontmost is true) is not "{BUNDLE}" then error "A07 focus lost"')
 
 
-def _send_keys(text: str, *, recovery_markers=()) -> None:
+def _send_keys(text: str, *, recovery_markers=(), allow_cancel: bool = False) -> None:
     """Focus AutoCAD, verify it is frontmost, cancel any pending command, type text + Return."""
     text = text.replace("\\", "\\\\").replace('"', '\\"')
     prev = _frontmost()
@@ -586,10 +586,11 @@ def _send_keys(text: str, *, recovery_markers=()) -> None:
         time.sleep(0.2)
         cancel = (_FRONT_GUARD, 'tell application "System Events" to key code 53') * 2
         if recovery_markers:
-            # A late first trigger may already be executing. Never send Escape on recovery.
-            cancel = ()
             if any(p.exists() for p in recovery_markers):
                 return
+            if not allow_cancel:
+                # A late first trigger may already be executing a write. Never send Escape on recovery.
+                cancel = ()
         _osa(
             *cancel, "delay 0.2", _FRONT_GUARD,
             f'tell application "System Events" to keystroke "{text}"',
@@ -748,7 +749,12 @@ def _run_lisp(
                     raise TimeoutError("A06: dialog blocked recovery")
                 if not any(p.exists() for p in markers):
                     retried = True
-                    _send_keys(load_cmd, recovery_markers=markers)
+                    # Read-only queries (expected_path is None) may safely send Escape before retrying
+                    # to clear a truncated Lisp reader prompt '(("_>' if OS UI interrupted keystrokes.
+                    if allow_retry and expected_path is None:
+                        _send_keys(load_cmd, recovery_markers=markers, allow_cancel=True)
+                    else:
+                        _send_keys(load_cmd, recovery_markers=markers)
             if time.time() - last_dlg_chk > 1.0:
                 last_dlg_chk = time.time()
                 d = _clear_safe_dialogs()

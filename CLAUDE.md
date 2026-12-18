@@ -1,6 +1,6 @@
-# 睿光智能 CAD 施工对接图自动化（内部分发生产版 v3.4）
+# 睿光智能 CAD 施工对接图自动化（内部分发生产版 v4.0）
 
-> **更新日期**：`2026-12-16` ｜ **分发仓库**：`https://github.com/appleyancheng-art/rigvon-cad-automation`
+> **更新日期**：`2026-12-18` ｜ **分发仓库**：`https://github.com/appleyancheng-art/rigvon-cad-automation`
 
 本仓库是给同事电脑及所有 AI 编程助手（**Codex / Antigravity / Claude Code / Cursor / 豆包 / Trae**）直接安装的**纯净生产分发版**。
 
@@ -32,7 +32,8 @@
    - 第 0 步：`bash ./setup.sh --check-update` 自动核对云端版本，有新版先原地同步再重读规范；
    - 第 1 步：`engine/extract_orig_dwg.py --inspect` 勘察客户原始 `.dwg` 的平面/天花区域；
    - 第 2 步：`engine/extract_orig_dwg.py --extract` 提取 `0.05mm` 极细灰阶底图（导出 `wall_segments`，支持 `--crop-walls`、`--exclude-layers`、`--keep-orig-icons`）、带标尺网格图及含 `other_objects`（`IMAGE/OLE2FRAME`）的 `<name>_candidates.json`；
-   - 第 3 步：参照 `examples/project_spec.example.json` 填写 `project_spec.json`（所有壁装智能面板须标明 `wall_x`/`wall_y` + `wall_side` 或 `snap_to_wall: true` 实现 **0.0 mm 紧贴墙面**；窗帘电机必须紧凑贴窗帘盒左/右端墙角；直线灯带自动强制端头接线且防共线压红线；**`routes` 留空 `{}`** 直接交给 `engine/scx_auto_router.py` 非均匀精确网格自动求解布线路径，支持 P007 木作回路与 P009 网络监控专页）；
-   - 第 4 步：运行 `engine/scx_project_runner.py --spec <json> --preview-only`，逐项核对离线五门禁结果。出现 `F04 DIAGNOSTIC ONLY` 或无 `preview.sha256` 时只可排查。末端波折及 P003 跨系统交叉属于告警，须另行复核。P008 显示 `NOT_EVALUATED` 表示未评估，补齐底图资料并复核后才能进入实机出图；
-   - 第 5 步：运行 `engine/scx_project_runner.py --spec <json>`（可按需加 `--no-pdf` 或 `--keep-orig-icons`）多行 staged `.lsp` 极速写盘并通过实机 **Gate 6（`EXTMIN/EXTMAX`）** 后视觉验收交付，成品统一保存为 `<项目名称>KNX智能施工图.dwg`（及按需 `.pdf`）。
+   - 多楼层别墅按 `examples/villa_spec.example.json` 配置 `floors[]`，引擎逐层核验并跳过无设备的空页。母版有 49 块和 9 种线型，另有 8 款运行时扩展块，平层按需加载。先按层核对窗口、前缀和旋转，再运行 `engine/extract_orig_dwg.py --extract "<原图.dwg>" --extract-batch "<windows.json>" --out-dir "<工作目录>"`。只有 `ceil` 能保留原灯，`keep_orig_lights` 须与工程一致，`plan` 和 `ceil_led` 均不保留原灯。
+   - 第 3 步：参照 `examples/project_spec.example.json` 填写 `project_spec.json`（壁装面板默认吸附墙面，手填 `wall_x`/`wall_y` + `wall_side` 仍须核实支撑，柜面提示须复核；窗帘电机必须紧凑贴窗帘盒左/右端墙角；直线灯带自动强制端头接线且防共线压红线；**`routes` 留空 `{}`** 直接交给 `engine/scx_auto_router.py` 非均匀精确网格自动求解布线路径，支持 P007 木作回路与 P009 网络监控专页）；
+   - 第 4 步：运行 `engine/scx_project_runner.py --spec <json> --preview-only`，逐项核对离线五门禁结果。核实 `previews.json` 中 `certificate_status` 为 `signed` 且根质检目录的 `preview.sha256` 有效。出现 `F04 DIAGNOSTIC ONLY` 或凭据缺失时只可排查。末端波折及 P003 跨系统交叉属于告警，须另行复核。P008 显示 `NOT_EVALUATED` 表示未评估，补齐底图资料并复核后才能进入实机出图；
+   - 第 5 步：运行 `engine/scx_project_runner.py --spec <json>`，`--keep-orig-icons` 须与预演一致。局部选页、`--force` 或 `--no-pdf` 只写入独立草稿目录，不覆盖正式成品。完整出图通过实机 **Gate 6（`EXTMIN/EXTMAX`）** 后逐页目检，交付 `<项目名称>KNX智能施工图.dwg` 和配套 PDF。
 4. **Mac AutoCAD 铁律**：保持 `METALMODE = 1`（严禁设 `0` 造成缩放汉字乱码）；**严禁设置 `BACKGROUNDPLOT` 或 `FILEDIA = 0`**；不要用命令行 `_.-INSERT`。

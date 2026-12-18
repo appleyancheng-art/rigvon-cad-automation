@@ -1,6 +1,6 @@
 # 睿光智能 · CAD 施工对接图自动化
 
-**Mac 版 AutoCAD 2024–2026** · 沈晨笑标准版 v3.4 · 版本日期 2026-12-16 · [文档更新 2026-12-16](CHANGELOG.md)
+**Mac 版 AutoCAD 2024–2026** · 沈晨笑标准版 v4.0 · 版本日期 2026-12-18 · [文档更新 2026-12-18](CHANGELOG.md)
 
 把装修 DWG 底图和智能家居方案整理成施工对接图。用统一图块标出面板、灯具、窗帘和设备，绘制 KNX、DALI 等线路，检查图面后输出可编辑的 DWG 和带书签的 A3 PDF。
 
@@ -9,7 +9,7 @@
 ## 开始前准备什么
 
 - **运行环境**　装有完整版 AutoCAD 的 Mac、Python 3.11+、`uv`，以及能在这台 Mac 上操作文件和终端的 AI 助手。
-- **项目资料**　准备原始装修 DWG 和已确认的方案 PDF。参照[配置示例](examples/project_spec.example.json)核对楼层、房间、设备与回路。图纸和客户资料留在授权的工作环境中。
+- **项目资料**　准备原始装修 DWG 和已确认的方案 PDF。平层用[平层示例](examples/project_spec.example.json)，别墅和复式按[多楼层示例](examples/villa_spec.example.json)填写 `floors[]`。图纸和客户资料留在授权的工作环境中。
 - **出图检查**　按[绘图技能](skill/rigvon-cad-drawing/SKILL.md)提取底图、核对点位和预览布线。先检查线路交叉、压设备、端点、覆盖和版面，再到 AutoCAD 中核对图幅与输出效果，交付前逐页复核。
 
 已有成图，只需按图框拆成 PDF 时，可使用 [CAD 批量转 PDF](https://github.com/appleyancheng-art/cad-to-pdf)（Mac 版 AutoCAD 2026）。
@@ -52,7 +52,7 @@ uv run --python ">=3.11" --script autocad-mac-mcp/server.py --setup
 
 > **安装后的其他注意事项**
 > 1. **重启 Codex / Antigravity / Claude Code** 让新安装的 Skill 与 MCP 生效；
-> 2. 在 macOS「系统设置 → 隐私与安全性 → 辅助功能」中勾选你的 AI 客户端与终端；若在 macOS 26/27 下遇到 AutoCAD 拉大/全屏右侧出现灰块，运行 `bash ~/rigvon-cad-automation/tools/autocad_viewport_guard/install.sh` 启用原生视口守护（保持 `METALMODE = 1`）；
+> 2. 在 macOS 27+ 的「系统设置 → 隐私与安全性 → 系统与App保护覆盖 → 控制整台Mac和所有App」（macOS 26 及更早版本为「辅助功能」）中勾选你的 AI 客户端与终端；若在 macOS 26/27 下遇到 AutoCAD 拉大/全屏右侧出现灰块，运行 `bash ~/rigvon-cad-automation/tools/autocad_viewport_guard/install.sh` 启用原生视口守护（保持 `METALMODE = 1`）；
 > 3. **关于豆包等没有自动配置文件的客户端**：核心 5 步出图脚本（`engine/extract_orig_dwg.py`、`engine/scx_project_runner.py`、`engine/qa_render.py`）通过命令行直接驱动 AutoCAD，**即使没有在豆包界面里手动加原生 MCP，也已经可以直接按 Skill 5 步出图**；如需对话内原生工具，再在客户端「设置 → MCP」里添加即可。
 
 ---
@@ -65,6 +65,13 @@ uv run --python ">=3.11" --script autocad-mac-mcp/server.py --setup
 > 请直接使用本机已安装的 `rigvon-cad-drawing` Skill（不要重新克隆仓库），严格按 5 步命令行流程、自动布线与五门禁质检帮我生成沈晨笑标准版施工图和合并 A3 PDF。
 
 ---
+
+### 多楼层与交付核对
+
+- 生产母版提供 49 个图块、9 种线型。另有 8 款运行时扩展块。别墅支持 4 排与多机柜分页，全宅系统图汇总各层负载，按层核对省略的空页。
+- 先确认 AutoCAD 空闲并持有独占锁。按层核对窗口和底图前缀，用 `--extract "<原图.dwg>" --extract-batch "<windows.json>" --out-dir "<工作目录>"` 批量提取。仅 `ceil` 可按工程设置启用 `keep_orig_lights`，平面 `plan` 和灯带天花 `ceil_led` 均使用无灯底图。
+- 正式出图前执行 `--preview-only`，确认五门禁、P008 严格复算和底图校验通过。核对 `previews.json` 中 `certificate_status` 为 `signed`，且根质检目录有匹配的 `preview.sha256`。诊断图仅供排查。
+- 局部选页、`--force` 或 `--no-pdf` 仅生成独立草稿。正式交付须整套通过实机 Gate 6，逐页核验 DWG 和 A3 PDF。
 
 <a id="upgrade"></a>
 
@@ -88,12 +95,12 @@ cd ~/rigvon-cad-automation && git pull --ff-only && ./setup.sh
 - `skill/rigvon-cad-drawing/`：强约束绘图 Skill（[SKILL.md](skill/rigvon-cad-drawing/SKILL.md)、[drawing-rules.md](skill/rigvon-cad-drawing/references/drawing-rules.md) 与 [49 块图鉴](skill/rigvon-cad-drawing/references/scx_symbol_catalog.png)）
 - `templates/`：**49 块合一空白母版** `rigvon_scx_standard.dwg`、自定义线型 `rigvon_scx.lin`、49 块实测精确尺寸目录 `scx_native_blocks.json`
 - `engine/`：通用生产模块：
-  - `extract_orig_dwg.py`：任意客户装修 `.dwg` 自动视图聚类勘察 + 0.05mm 极细底图提取（含 `_base_ss` 绑定与嵌套块展开）+ 500/1000mm 坐标网格图 + 矢量候选点表 `<name>_candidates.json`
+  - `extract_orig_dwg.py`：任意客户装修 `.dwg` 自动视图聚类勘察 + 0.05mm 极细底图提取（含 `--extract-batch` 别墅多楼层批量提取、`_base_ss` 绑定与嵌套块展开）+ 500/1000mm 坐标网格图 + 矢量候选点表 `<name>_candidates.json`
   - `scx_auto_router.py`：正交布线器（50 射灯 0.12s 自动求解 P003 KNX/DALI、P004 电源、P005 双线蛇形、P006 独立回路）
-  - `scx_project_runner.py`：配置驱动一键成图引擎（自动居中缩放 + P001 真实宽度自动换行 + P002 精简统计 + P008 定位标注评估 + 五门禁预演）
+  - `scx_project_runner.py` & `scx_villa.py`：平层与多楼层别墅一键成图引擎（自动分流 `floors[]`、2D 矩阵排布、4 排 Q-96 机柜与多机柜分页、全宅汇总系统图、每层独立五门禁与原生 P008 标注）
   - `scx_builder.py` & `cad_engine.py`：沈晨笑标准版画图与几何避障核心库（含 `entnext` 空底图双保险）
   - `qa_render.py`：180 DPI 全页 + 450 DPI 关键接点视觉验收渲染器
-- `examples/`：[project_spec.example.json](examples/project_spec.example.json)（可直接复制修改的标准项目配置模板，默认 `"routes": {}` 走自动布线）
+- `examples/`：[project_spec.example.json](examples/project_spec.example.json)（平层标准配置模板）与 [villa_spec.example.json](examples/villa_spec.example.json)（多楼层别墅配置模板，详见 [v4.0 别墅架构说明](docs/villa-v4-architecture.md)）
 - `autocad-mac-mcp/`：深度加固的 Mac AutoCAD MCP 服务（强制原生 `ABC` 键盘免疫豆包/搜狗输入法、中文用户名支持、忽略 macOS 屏幕共享浮标防误超时、自动批准天正/外部参照缺失弹窗、自动检测 AutoCAD 2024–2026、5K/6K 屏幕截图防超限）
 - `tools/autocad_viewport_guard/`：macOS 26/27 原生菜单栏视口守护程序（`AutoCAD视口守护.app`）
 
@@ -104,7 +111,8 @@ cd ~/rigvon-cad-automation && git pull --ff-only && ./setup.sh
 
 | 更新日期 | 版本 | 主要更新内容 |
 | :--- | :---: | :--- |
-| **`2026-12-16`** | **`v3.4`** | 49 块 9 线型生产母版（P005 支线 RVVP 2*0.75 上线）、100+ 项稳定性与排版整改、SECURELOAD 受信任路径与线型防冲突加固、723 项回归验证 |
+| **`2026-12-18`** | **`v4.0`** | 多楼层独栋别墅与平层统一引擎正式版：新增多楼层 2D 矩阵引擎、8 款运行时别墅扩展图块（49 块/9 线型生产母版零变动）、批量多楼层原图提取、DT6/DT8/RGBW 协议自动定芯、面板 0mm 默认贴墙与三档支撑校验、局部草稿隔离、Mac AutoCAD 2026 实机打印稳态与 DBMOD=16 关图加固，999 项离线回归与平层 10 页/六层 43 页实机端到端全通过 |
+| **2026-12-16** | **v3.4** | 49 块 9 线型生产母版切换、100+ 项整改与 723 项全量回归测试正式发布（平层主线基线）。 |
 | **2026-12-15** | **v3.3.4** | **P008 原生可编辑 `睿光标注`（洋红 ACI `220` + `DIMFXLON=1` 短延伸线 + 闭合全墙到墙/吊顶内框双轴链）+ 1:1 防放大比例守护 + MCP 进程误判修复**：吸收人工校正版 P008 标准，全面改用原生 `_.DIMLINEAR`/`_.DIMTEDIT`（样式 `睿光标注`、ACI `220`、固定 `120mm` 短延伸线、`_ArchTick`、`165mm` 大号清晰字高）替代散装 `LINE+MTEXT`；每间房横纵主链双向闭合「墙→灯→灯→对墙」，回字形吊顶居中灯自动对齐吊顶内框，`<450mm` 自动错开防粘连；`_compute_auto_fit` 锁死 `plan_scale<=1.0` 且写入 `DIMLFAC=1/plan_scale` 根治原生 `DLI` 数值偏大；修复 `server.py` 将 `AutoCAD视口守护.app` 误判为 AutoCAD 本体的 Bug |
 | **2026-12-14** | **v3.3.3** | **P008 全灯具 100% X/Y 完整定位标尺 + 成品统一命名 `（项目名称）KNX智能施工图` + 动态块隐藏图元过滤（根治底图家具重影）+ P003 跨系统交叉检测**：`scx_project_runner.py` 全面升级 `compute_p008_complete_dims()`（真实结构墙 + `plan∩ceil` 双线隔墙、门洞桥接、2D 避障零压字，确保 100% 全部灯具具备墙到灯与灯间距 X/Y 双轴定位）；成品文件统一命名 `<项目名称>KNX智能施工图.dwg/.pdf`；`extract_orig_dwg.py` 自动过滤动态块 `DXF 60=1` 隐藏图元消除床具重影；门禁 1 新增 `P003_CROSS_SYS` 跨系统交叉检测 |
 | **2026-12-14** | **v3.3.2** | **AI 自绘新图块自动入库回传云端 + 49 块母版（新增惠风 K19 & Thinka）+ RGBW 五芯线 + 独立 220V 预留强电 + 高亮 CAT6 与平行间距加固**：新增 `SCX_MOD_HUIFENG_K19`（惠风 K19 空调模块）与 `SCX_MOD_THINKA`（Thinka HomeKit 网关）升级至 49 块母版与 5×10 图鉴，并确立「AI 自绘新图块自动烘焙并同步云端」团队共享闭环；P006 新增 RGBW 彩光洋红五芯线（`RVV 5*1.0`）；新增 `aux_220v_devices` 支持 iPad/HomePod 独立 220V 强电预留（P003 不挂 KNX、P004 强电箱直供）；P002 支持动态 5–7 模块系统图；P003 CAT6 改高亮青色 `ACI 4` 并加大平行干线间距防重合 |

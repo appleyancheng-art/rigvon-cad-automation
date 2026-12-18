@@ -22,6 +22,7 @@ tests/test_saved*.dwg
 tests/test_base.dxf
 autocad-mac-mcp/.git_upstream_backup/
 
-# Local final DWG/PDF deliveries (both agents)
+# Local final DWG/PDF deliveries & private training data (both agents)
 /项目输出/
+/别墅训练/
 /templates/.scx-promotion.json

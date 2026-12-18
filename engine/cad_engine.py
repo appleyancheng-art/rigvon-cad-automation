@@ -42,21 +42,22 @@ def entity_kind(form):
     return None
 
 
-def require_page(sno, forms, expected_base=None, dimensions=0):
+def require_page(sno, forms, expected_base=None, dimensions=0, *, kind=None):
     kinds = [entity_kind(f) for f in forms]
     inserts = [f for f, k in zip(forms, kinds) if k == "INSERT"]
     def blocks(name):
         return sum(f'(cons 2 "{name}")' in f for f in inserts)
-    if sno == "P000":
+    page_kind = kind or ("cover" if sno == "P000" else ("cabinet" if sno == "P001" else ("system" if sno == "P002" else "floor")))
+    if page_kind == "cover":
         frames = sum(k == "LWPOLYLINE" and '(cons 8 "SCX-图框")' in f for k, f in zip(kinds, forms))
         valid = frames == 2 and blocks("SCX_KNX_LOGO") == blocks("SCX_RIGVON_LOGO") == 1
     else:
         valid = blocks("SCX_FRAME_A3") == 1
     if expected_base:
         valid = valid and blocks(expected_base) == 1
-    if sno == "P001":
-        valid = valid and blocks("SCX_CABINET_3ROW") == 1
-    if sno == "P002":
+    if page_kind == "cabinet":
+        valid = valid and (blocks("SCX_CABINET_3ROW") + blocks("SCX_CABINET_4ROW")) == 1
+    if page_kind == "system":
         valid = valid and "LWPOLYLINE" in kinds
     if not valid or "MTEXT" not in kinds or kinds.count("DIMENSION") != dimensions:
         raise RuntimeError(f"A10: {sno} missing frame, content or expected dimensions")
@@ -565,7 +566,43 @@ def owned_copy(api, source: Path, parent: Path, kind: str):
         if not api.is_doc_open(work):
             raise RuntimeError(f"A05: lost track of scratch drawing, inspect {folder}")
         api.ensure(str(work))
-        api.autocad_file("close", str(work))
+        try:
+            api.autocad_file("close", str(work))
+        except RuntimeError as exc:
+            msg = str(exc)
+            is_dialog = "A05: close of" in msg and "blocked by dialog" in msg
+            is_dbmod = "A05: refusing to close modified drawing (DBMOD)" in msg
+            if not (is_dialog or is_dbmod):
+                raise
+            # View-only redraws (e.g. viewport daemon/window activation) can set DBMOD=16
+            # on the temporary scratch copy after verified_save already succeeded. Only
+            # recover when strictly bit 16 (view modified, zero DB/object/sysvar changes)
+            # is set; cancel the save prompt (never click Don't Save), re-save cleanly,
+            # and retry close once.
+            if is_dialog:
+                dlg = api._dialog()
+                buttons = (dlg or {}).get("buttons") or []
+                cancel_btn = next((b for b in ("取消", "Cancel") if b in buttons), None)
+                save_like = any(
+                    b in buttons
+                    for b in ("存储", "不存储", "保存", "不保存", "是", "否", "Save", "Don't Save", "Yes", "No")
+                )
+                if not (cancel_btn and save_like):
+                    raise
+                api.autocad_dialog(press=cancel_btn)
+                if api._dialog():
+                    raise
+            dbmod_raw = api.run_lisp(
+                '(getvar "DBMOD")', timeout=30, expected_path=work, allow_retry=True
+            ).strip()
+            try:
+                dbmod = int(dbmod_raw)
+            except ValueError:
+                raise exc from None
+            if dbmod != 16:
+                raise
+            api.verified_save(work, timeout=300)
+            api.autocad_file("close", str(work))
         if api.is_doc_open(work):
             raise RuntimeError(f"A05: scratch still open, inspect {folder}")
         closed = True
